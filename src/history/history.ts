@@ -115,6 +115,14 @@ export async function initHistory(root: HTMLElement): Promise<void> {
     }
   });
 
+  // The window is created hidden at startup and only hidden/shown afterwards,
+  // so reload whenever it is shown or focused again (keeps the active search).
+  const reload = () => {
+    if (root.isConnected && document.visibilityState !== "hidden") void refresh();
+  };
+  window.addEventListener("focus", reload);
+  document.addEventListener("visibilitychange", reload);
+
   await refresh();
 }
 

@@ -175,6 +175,47 @@ describe("history window", () => {
     expect(root.querySelector<HTMLElement>("#list")!.hidden).toBe(true);
   });
 
+  // The window is created hidden at startup and only hidden/shown afterwards,
+  // so it must reload when it is shown or focused again (FR-051, story 5.1).
+  const showAgain = async () => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+  };
+
+  it("lists checks made after startup when the window is focused", async () => {
+    vi.mocked(ipc.historyList).mockResolvedValue([]);
+    const root = await mount();
+    expect(rows(root)).toHaveLength(0);
+    vi.mocked(ipc.historyList).mockResolvedValue(summaries);
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(rows(root)).toHaveLength(2);
+  });
+
+  it("lists new checks when the hidden window is shown again, and again after another check", async () => {
+    vi.mocked(ipc.historyList).mockResolvedValue([]);
+    const root = await mount();
+    vi.mocked(ipc.historyList).mockResolvedValue([summaries[1]]);
+    await showAgain();
+    expect(rows(root)).toHaveLength(1);
+    vi.mocked(ipc.historyList).mockResolvedValue(summaries);
+    await showAgain();
+    expect(rows(root)).toHaveLength(2);
+  });
+
+  it("keeps the active search when refreshing on focus", async () => {
+    const root = await mount();
+    search(root, "go");
+    await vi.advanceTimersByTimeAsync(200);
+    vi.mocked(ipc.historyList).mockClear();
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(ipc.historyList).toHaveBeenCalledWith("go");
+  });
+
   it("brings the list back when a later search succeeds", async () => {
     vi.mocked(ipc.historyList).mockRejectedValueOnce({ kind: "History", message: "boom" });
     const root = await mount();
