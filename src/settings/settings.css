@@ -18,6 +18,10 @@ label.inline {
   margin: 0 12px 4px 0;
 }
 
+label[hidden] {
+  display: none;
+}
+
 input[type="text"],
 input[type="password"] {
   display: block;

@@ -25,7 +25,7 @@ export async function initSettings(root: HTMLElement, search: string): Promise<v
     ${note}
     <label>Base URL <input id="base_url" type="text" placeholder="http://localhost:8317/v1" value="${esc(view.base_url)}"></label>
     <label>API key <input id="api_key" type="password" autocomplete="off" placeholder="${view.has_key ? "saved" : "optional"}"></label>
-    ${view.has_key ? `<label class="inline"><input id="clear_key" type="checkbox"> Remove the saved key</label>` : ""}
+    <label id="clear_key_label" class="inline"><input id="clear_key" type="checkbox"> Remove the saved key</label>
     <label>Model <input id="model" type="text" value="${esc(view.model)}"></label>
     <fieldset>
       <legend>Explain in (one or two languages)</legend>
@@ -65,13 +65,30 @@ export async function initSettings(root: HTMLElement, search: string): Promise<v
   });
   const typedKey = () => $("#api_key").value || null;
 
+  // The key field and the removal control follow what the backend holds.
+  const showKeyState = (hasKey: boolean) => {
+    $("#api_key").placeholder = hasKey ? "saved" : "optional";
+    $<HTMLElement>("#clear_key_label").hidden = !hasKey;
+    $("#clear_key").checked = false;
+  };
+  showKeyState(view.has_key);
+
   $("#save").addEventListener("click", async () => {
-    const clear = root.querySelector<HTMLInputElement>("#clear_key")?.checked ?? false;
+    // Either way the key part was handled (stored, or kept in memory after a keyring error).
+    let keyHandled = true;
     try {
-      await saveSettings(form(), typedKey(), clear);
+      await saveSettings(form(), typedKey(), $("#clear_key").checked);
       status.textContent = "Saved";
     } catch (e) {
       status.textContent = errorText(e);
+      keyHandled = (e as Partial<AppError>).kind === "Keyring";
+    }
+    if (!keyHandled) return;
+    $("#api_key").value = "";
+    try {
+      showKeyState((await getSettings()).has_key);
+    } catch {
+      // keep the previous key state; the save result is already shown
     }
   });
 

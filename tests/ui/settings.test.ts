@@ -113,6 +113,65 @@ describe("settings window", () => {
     expect(vi.mocked(ipc.saveSettings).mock.calls[0].slice(1)).toEqual([null, true]);
   });
 
+  // A fake backend with the same key rules as `SettingsStore::save_with_key`:
+  // an explicit removal wins over a typed key.
+  function fakeBackend(hasKey: boolean) {
+    const state = { hasKey };
+    vi.mocked(ipc.getSettings).mockImplementation(async () => ({ ...view, has_key: state.hasKey }));
+    vi.mocked(ipc.saveSettings).mockImplementation(async (_s, key, clear) => {
+      if (clear) state.hasKey = false;
+      else if (key) state.hasKey = true;
+    });
+    return state;
+  }
+  const status = (root: HTMLElement) => root.querySelector("#status")!.textContent;
+  const removeControlShown = (root: HTMLElement) => !input(root, "#clear_key").closest("label")!.hidden;
+
+  it("replace, save, remove, save: the typed key is gone after the first save and the removal works", async () => {
+    const root = await mount({ has_key: true });
+    const state = fakeBackend(true);
+    input(root, "#api_key").value = "sk-replacement";
+    await click(root, "#save");
+    expect(status(root)).toBe("Saved");
+    expect(input(root, "#api_key").value).toBe("");
+    expect(state.hasKey).toBe(true);
+
+    input(root, "#clear_key").checked = true;
+    await click(root, "#save");
+    expect(vi.mocked(ipc.saveSettings).mock.calls[1].slice(1)).toEqual([null, true]);
+    expect(status(root)).toBe("Saved");
+    expect(state.hasKey).toBe(false);
+    expect(removeControlShown(root)).toBe(false);
+    expect(input(root, "#clear_key").checked).toBe(false);
+    expect(input(root, "#api_key").placeholder).not.toBe("saved");
+  });
+
+  it("first key save, then remove, without reopening the window", async () => {
+    const root = await mount({ has_key: false });
+    const state = fakeBackend(false);
+    expect(removeControlShown(root)).toBe(false);
+    input(root, "#api_key").value = "sk-first";
+    await click(root, "#save");
+    expect(state.hasKey).toBe(true);
+    expect(removeControlShown(root)).toBe(true);
+    expect(input(root, "#api_key").value).toBe("");
+    expect(input(root, "#api_key").placeholder).toBe("saved");
+
+    input(root, "#clear_key").checked = true;
+    await click(root, "#save");
+    expect(vi.mocked(ipc.saveSettings).mock.calls[1].slice(1)).toEqual([null, true]);
+    expect(state.hasKey).toBe(false);
+    expect(removeControlShown(root)).toBe(false);
+  });
+
+  it("keeps the typed key when the save fails", async () => {
+    const root = await mount();
+    vi.mocked(ipc.saveSettings).mockRejectedValue({ kind: "Other", message: "choose one or two languages" });
+    input(root, "#api_key").value = "sk-typed";
+    await click(root, "#save");
+    expect(input(root, "#api_key").value).toBe("sk-typed");
+  });
+
   it("shows 'Connected' when the test succeeds, with the form values and no typed key", async () => {
     vi.mocked(ipc.testConnection).mockResolvedValue(undefined);
     const root = await mount();

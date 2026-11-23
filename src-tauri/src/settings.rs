@@ -200,13 +200,16 @@ impl SettingsStore {
         SettingsView { settings: self.load(), has_key }
     }
 
-    /// Saves the settings, then the key: a non-empty `api_key` replaces it,
-    /// `clear_key` removes it, otherwise the saved key stays.
+    /// Saves the settings, then the key: `clear_key` removes it (an explicit
+    /// removal wins over any typed key), else a non-empty `api_key` replaces it,
+    /// otherwise the saved key stays.
     pub fn save_with_key(&self, settings: &Settings, api_key: Option<&str>, clear_key: bool) -> Result<(), AppError> {
         self.save(settings)?;
+        if clear_key {
+            return self.secrets.set(None);
+        }
         match api_key.filter(|k| !k.is_empty()) {
             Some(k) => self.secrets.set(Some(k)),
-            None if clear_key => self.secrets.set(None),
             None => Ok(()),
         }
     }
@@ -312,6 +315,20 @@ mod tests {
         assert!(st.view().has_key, "no new key and no clear keeps the saved key");
         st.save_with_key(&configured(), None, true).unwrap();
         assert!(!st.view().has_key);
+    }
+
+    #[test]
+    fn an_explicit_removal_wins_over_a_typed_key() {
+        let dir = TempDir::new().unwrap();
+        let st = store(&dir);
+        st.save_with_key(&configured(), Some("k1"), false).unwrap();
+        st.save_with_key(&configured(), Some("k2"), false).unwrap();
+        assert_eq!(st.api_key().unwrap().as_deref(), Some("k2"));
+        st.save_with_key(&configured(), Some("k2"), true).unwrap();
+        assert!(!st.view().has_key, "clear_key removes the key even when the same key is sent again");
+        assert_eq!(st.api_key().unwrap(), None);
+        st.save_with_key(&configured(), Some("k3"), false).unwrap();
+        assert!(st.view().has_key, "a later save can set a key again");
     }
 
     #[test]
