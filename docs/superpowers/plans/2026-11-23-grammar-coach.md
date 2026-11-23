@@ -85,8 +85,9 @@ src-tauri/
 
 ## Shared types (defined in Task 1, used by every task)
 
-Rust, in `src-tauri/src/types.rs`, all `Serialize + Deserialize + Clone +
-Debug + PartialEq`, `serde(rename_all = "snake_case")`:
+Rust, in `src-tauri/src/types.rs`. All types except `AppError` are
+`Serialize + Deserialize + Clone + Debug + PartialEq`,
+`serde(rename_all = "snake_case")`:
 
 - `Mistake { start: usize, end: usize, wrong: String, fix: String, category: String, explanations: BTreeMap<String, String>, located: bool }`
   (`start`/`end` are **character** offsets, not bytes; `located` is false when
@@ -97,11 +98,22 @@ Debug + PartialEq`, `serde(rename_all = "snake_case")`:
 - `Captured { text: String, from_selection: bool, source_app: Option<SourceApp>, replace_allowed: bool, too_long: bool }`
 - `SourceApp { id: String, name: String, is_terminal: bool }` (macOS: bundle id;
   X11: WM_CLASS; plus platform window handle kept in Rust only)
-- `AppError` enum, serialized as `{ kind, message }`, kinds:
-  `NotConfigured`, `Unreachable { url }`, `Unauthorized`,
-  `NotFound { model }`, `RateLimited { status }`, `Server { status }`,
-  `BadAnswer`, `Timeout`, `Cancelled`, `TooLong`, `Keyring`,
-  `Accessibility`, `History`, `Hotkey`, `PasteFailed`, `Other`.
+- `AppError` enum (`Clone + Debug + PartialEq`, hand-written `Serialize`,
+  `Display` and `std::error::Error`; **no** `Deserialize`, errors only travel
+  Rust → UI). Variants exactly:
+  `NotConfigured`, `Unreachable { url: String }`, `Unauthorized`,
+  `NotFound { model: String, message: String }`,
+  `RateLimited { status: u16, message: String }`,
+  `Server { status: u16, message: String }`, `BadAnswer`, `Timeout`,
+  `Cancelled`, `TooLong`, `Keyring(String)`, `Accessibility`,
+  `History(String)`, `Hotkey(String)`, `PasteFailed`, `Other(String)`.
+  `message` on the three server variants is the server's error text.
+  Serialized as one flat object `{ kind, message, url?, model?, status? }`:
+  `kind` is the PascalCase variant name, `message` is the `Display` text,
+  `url`/`model`/`status` only on the variants that have them.
+  `AppError::kind() -> &'static str` returns `kind`. Already built in Task 1
+  (see `docs/superpowers/decisions/2026-11-23-app-error-shape.md`, approved
+  by the owner).
 
 TypeScript mirror in `src/types.ts` with identical field names.
 
@@ -208,8 +220,8 @@ the endpoint.
      second request's messages end with a user note asking for valid JSON in
      the schema.
   4. two invalid answers → `BadAnswer`, exactly 2 requests.
-  5. 401 and 403 → `Unauthorized`. 404 → `NotFound { model }` with the server
-     message in `message`. 429 → `RateLimited`. 500/502 → `Server`.
+  5. 401 and 403 → `Unauthorized`. 404 → `NotFound { model, message }` with
+     the server's error text in `message`. 429 → `RateLimited { status, message }`. 500/502 → `Server { status, message }`.
   6. connection refused (unused port) → `Unreachable { url }`.
   7. server delays past a 200 ms test timeout → `Timeout`.
   8. cancel token fired mid-request → `Cancelled`.
