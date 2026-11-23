@@ -20,54 +20,51 @@ saved to a local history.
 ### Components
 
 ```mermaid
-flowchart LR
+flowchart TB
+    subgraph UI["TypeScript UI (webview)"]
+        direction LR
+        PANEL["Panel"]
+        HWIN["History"]
+        SWIN["Settings"]
+        TRAY["Tray menu"]
+    end
+
+    CMD["commands (Tauri IPC)"]
+
+    subgraph CORE["Rust core (Tauri 2)"]
+        direction LR
+        HK["hotkey<br/>shortcut,<br/>single instance"]
+        CAP["capture<br/>selection, source app,<br/>terminal detection"]
+        PASTE["replace<br/>focus, paste,<br/>restore clipboard"]
+        SET["settings<br/>JSON + keyring"]
+        HIST["history<br/>SQLite"]
+        AI["ai_client<br/>prompt, HTTP,<br/>lenient JSON"]
+    end
+
     subgraph OS["Operating system"]
-        SRC["Source app<br/>(browser, Notes, terminal,<br/>Claude Code CLI)"]
+        direction LR
+        KEYS["Hotkey, or<br/>typosucker --check"]
         CLIP[("Clipboard /<br/>PRIMARY selection")]
-        KEYS["Hotkey or<br/>typosucker --check"]
+        SRC["Source app<br/>browser, Notes, terminal,<br/>Claude Code CLI"]
         KR[("Keychain /<br/>Secret Service")]
     end
 
-    subgraph APP["Typosucker (Tauri 2)"]
+    subgraph NET[" "]
         direction TB
-        subgraph CORE["Rust core"]
-            HK["hotkey<br/>global shortcut,<br/>single instance"]
-            CAP["capture<br/>selection + source app,<br/>terminal detection"]
-            AI["ai_client<br/>prompt, HTTP,<br/>lenient JSON parse"]
-            PASTE["replace<br/>focus source, paste,<br/>restore clipboard"]
-            SET["settings<br/>JSON file + keyring"]
-            HIST["history<br/>SQLite"]
-            CMD["commands<br/>(Tauri IPC)"]
-        end
-        subgraph UI["TypeScript UI (webview)"]
-            PANEL["Panel window"]
-            HWIN["History window"]
-            SWIN["Settings window"]
-        end
-        TRAY["Tray / menu-bar icon"]
+        PROXY["OpenAI-compatible endpoint<br/>e.g. CLIProxyAPI localhost:8317/v1"]
+        LLM["Model<br/>Claude, GPT, Gemini..."]
     end
 
-    PROXY["OpenAI-compatible endpoint<br/>e.g. CLIProxyAPI<br/>localhost:8317/v1"]
-    LLM["Model<br/>(Claude, GPT, Gemini...)"]
-
-    KEYS --> HK
-    TRAY --> CMD
-    HK --> CAP
-    CAP <--> CLIP
-    CAP -. "macOS: Cmd+C" .-> SRC
-    CAP --> CMD
-    CMD <--> PANEL
-    CMD <--> HWIN
-    CMD <--> SWIN
-    CMD --> AI
+    UI -- "invoke" --> CMD
+    CMD -- "calls every module" --> CORE
+    KEYS -- "trigger" --> HK
+    CAP -- "read selection" --> CLIP
+    PASTE -- "put, restore" --> CLIP
+    PASTE -. "focus + Cmd/Ctrl+V" .-> SRC
+    SET <-- "API key" --> KR
+    HIST ~~~ NET
     AI -- "POST /chat/completions" --> PROXY
     PROXY --> LLM
-    CMD --> HIST
-    CMD --> SET
-    SET <--> KR
-    CMD --> PASTE
-    PASTE <--> CLIP
-    PASTE -. "Cmd/Ctrl+V" .-> SRC
 ```
 
 Each Rust module has one job and is tested on its own:
@@ -88,43 +85,48 @@ calls `commands`.
 ### Check flow
 
 ```mermaid
+%%{init: {"sequence": {"mirrorActors": false}}}%%
 sequenceDiagram
+    autonumber
     actor U as Owner
     participant S as Source app
     participant C as Rust core
     participant P as Panel (UI)
     participant E as AI endpoint
-    participant H as History (SQLite)
+    participant H as History
 
-    U->>S: select text
+    U->>S: select text (optional)
     U->>C: press hotkey
-    C->>C: remember source app, is it a terminal?
+    Note over C: remember source app,<br/>is it a terminal?
     alt macOS
-        C->>C: save clipboard
+        Note over C: save clipboard
         C->>S: Cmd+C
-        C->>C: read clipboard, restore saved clipboard
+        Note over C: read clipboard,<br/>restore saved clipboard
     else Linux
-        C->>C: read PRIMARY selection
+        Note over C: read PRIMARY selection<br/>(no keys sent)
     end
-    C->>P: open panel with text (or empty box)
-    opt text is not empty
-        P->>C: check(text)
-        C->>E: POST /chat/completions
-        E-->>C: JSON answer
-        C->>C: parse, fix offsets (retry once if invalid)
-        C->>H: save check
-        C-->>P: CheckResult
-        P-->>U: mistakes, explanations, styles, suggestions
+    C->>P: open panel with text, or empty box
+    opt no text captured
+        U->>P: type or paste text, press Check
     end
+    P->>C: check(text)
+    C->>E: POST /chat/completions
+    E-->>C: JSON answer
+    Note over C: parse, fix offsets<br/>(one retry if invalid)
+    C-)H: save check
+    C-->>P: CheckResult or error
+    P-->>U: mistakes, explanations,<br/>styles, suggestions
     alt Copy
         U->>P: Copy
         P->>C: copy(version)
-    else Replace (not terminal, not Wayland)
+        Note over C: put version on clipboard
+        P-->>U: "Copied"
+    else Replace (selection, not terminal, not Wayland)
         U->>P: Replace
         P->>C: replace(version)
-        C->>C: save clipboard, put version
+        Note over C: close panel, save clipboard,<br/>put version
         C->>S: focus, Cmd/Ctrl+V
-        C->>C: restore clipboard
+        Note over C: restore clipboard
     end
 ```
 
