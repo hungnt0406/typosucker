@@ -1,3 +1,7 @@
+Mode: split
+Developer model: cliproxy/claude-sonnet-5-5
+Reviewer model: gpt-6.1-sol
+
 # Grammar coach Implementation Plan
 
 > **For agentic workers:** Work one task at a time, test first (red, green,
