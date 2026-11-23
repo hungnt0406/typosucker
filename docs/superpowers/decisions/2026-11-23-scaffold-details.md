@@ -1,0 +1,8 @@
+# Scaffold details chosen in Task 1
+
+- **Decision** — (1) Task 1 declares only `tauri` (feature `tray-icon`), `tauri-plugin-single-instance`, `serde`, `serde_json` in `Cargo.toml`; each later task adds the crates from the plan's Tech Stack line it needs. (2) All Rust modules from the file layout exist as stub files with a comment, declared `pub mod` in `lib.rs` (`ai_client` and `capture` stubs do not declare their submodules yet). (3) Closing the history or settings window hides it instead of destroying it, so the tray can show it again. (4) `src/ipc.ts` exports one generic `call<T>(command, args)` over `invoke`; typed wrappers come with each command. (5) `package.json` has `build:ui` (`vite build`, used by `tauri.conf.json`) and `build` that calls it; Task 9 changes `build` to the full Tauri build. (6) The app icon is a plain blue disc generated for this task, installed with `cargo tauri icon`, and only the five files `tauri.conf.json` lists are kept. (7) The tray uses the default window icon.
+- **Context** — Plan Task 1 asks for a working empty shell and says later tasks fill the modules. It does not say which crates to declare first, how windows close, or what icon to use.
+- **Options considered** — Declare every planned crate now (slow first build, unused code); destroy windows on close (tray item then fails on second use); leave icons out (Tauri refuses to build without them).
+- **Reasoning** — Smallest working shell; every crate stays within the approved list; hide-on-close is the usual tray-app behaviour.
+- **Impact** — Later tasks edit `Cargo.toml`. A real icon and a template tray icon can replace the placeholder with no code change.
+- **Next steps** — Owner may supply a real icon. Task 9 revisits `build`.
