@@ -106,6 +106,32 @@ async fn two_invalid_answers_are_a_bad_answer() {
     assert_eq!(s.received_requests().await.unwrap().len(), 2);
 }
 
+/// The issue's trigger: a mistake with no `fix`/`category`.
+fn answer_missing(field: &str) -> String {
+    let mut v: Value = serde_json::from_str(&valid_answer()).unwrap();
+    v["mistakes"][0].as_object_mut().unwrap().remove(field);
+    v.to_string()
+}
+
+#[tokio::test]
+async fn mistake_missing_fix_or_category_is_retried_then_bad_answer() {
+    for field in ["fix", "category"] {
+        let s = server_with(completion(&answer_missing(field))).await;
+        assert_eq!(run(&s).await, Err(AppError::BadAnswer), "missing {field}");
+        assert_eq!(s.received_requests().await.unwrap().len(), 2, "missing {field}");
+    }
+}
+
+#[tokio::test]
+async fn mistake_missing_fix_then_valid_answer_is_ok_after_one_retry() {
+    let s = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(completion(&answer_missing("fix"))).up_to_n_times(1).mount(&s).await;
+    Mock::given(method("POST")).respond_with(completion(&valid_answer())).mount(&s).await;
+    let r = run(&s).await.unwrap();
+    assert_eq!(r.mistakes[0].fix, "went");
+    assert_eq!(s.received_requests().await.unwrap().len(), 2);
+}
+
 #[tokio::test]
 async fn http_errors_map_to_app_errors_without_retry() {
     let with_status = |code: u16, msg: &str| {

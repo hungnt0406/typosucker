@@ -13,9 +13,7 @@ struct RawMistake {
     #[serde(default)]
     end: i64,
     wrong: String,
-    #[serde(default)]
     fix: String,
-    #[serde(default)]
     category: String,
     #[serde(default)]
     explanations: BTreeMap<String, String>,
@@ -206,6 +204,30 @@ mod tests {
         let mut a = answer(json!([]));
         a.as_object_mut().unwrap().remove("suggestions");
         assert_eq!(parse(&a, "x"), Err(AppError::BadAnswer));
+    }
+
+    #[test]
+    fn mistake_missing_fix_or_category_is_a_bad_answer() {
+        for field in ["fix", "category"] {
+            let mut m = mistake(4, 6, "go");
+            m.as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                parse(&answer(json!([m])), "She go to school"),
+                Err(AppError::BadAnswer),
+                "missing {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn mistake_missing_offsets_or_explanations_is_still_accepted() {
+        let mut m = mistake(4, 6, "go");
+        let o = m.as_object_mut().unwrap();
+        o.remove("start");
+        o.remove("end");
+        o.remove("explanations");
+        let r = parse(&answer(json!([m])), "She go to school").unwrap();
+        assert_eq!((r.mistakes[0].start, r.mistakes[0].located), (4, true));
     }
 
     #[test]
