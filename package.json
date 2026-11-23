@@ -7,9 +7,10 @@
     "dev": "vite",
     "build:ui": "vite build",
     "build": "npm run build:ui",
+    "typecheck": "tsc --noEmit",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "test:ui": "vitest run",
-    "test": "npm run test:rust && npm run test:ui"
+    "test": "npm run typecheck && npm run test:rust && npm run test:ui"
   },
   "dependencies": {
     "@tauri-apps/api": "^2"
