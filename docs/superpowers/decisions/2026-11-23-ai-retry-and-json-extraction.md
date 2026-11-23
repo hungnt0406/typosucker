@@ -1,0 +1,8 @@
+# Retry message shape and JSON extraction in the AI client
+
+- **Decision** — (1) On an unreadable answer the second request is the same messages plus one extra `user` message with a note asking for valid JSON in the schema; the bad answer is not echoed back as an `assistant` message. Only an unreadable answer (`BadAnswer`) is retried, never an HTTP or network error. (2) `parse_answer` takes the text from the first `{` to the last `}` of the reply. This accepts code fences and leading prose. (3) A mistake whose offsets do not match `wrong` is relocated to the first occurrence of `wrong`.
+- **Context** — FR-043 and Task 2 step 3 fix the behaviour but not the exact message list, the extraction method or which occurrence to pick.
+- **Options considered** — Echo the bad answer as an `assistant` message before the note; strip fences with a regex; scan for a balanced JSON object; pick the occurrence nearest the claimed offset.
+- **Reasoning** — The plan only requires the messages to "end with a user note", and skipping the echo saves tokens. First-`{`-to-last-`}` is a few lines and covers the plan's three cases; a failure only costs the one retry the spec already allows. First occurrence is deterministic and simple.
+- **Impact** — Prose that contains braces around the JSON, or a repeated `wrong` text whose offsets are wrong, can give a wrong or missing highlight; the mistake is still listed. A code comment (`shortcut:`) marks the extraction limit.
+- **Next steps** — None unless the owner sees bad highlights with a real model; then pick the nearest occurrence or scan for a balanced object. Developer, a later task.
