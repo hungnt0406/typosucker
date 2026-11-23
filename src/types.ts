@@ -71,3 +71,16 @@ export interface AppError {
   model?: string;
   status?: number;
 }
+
+export interface Settings {
+  base_url: string;
+  model: string;
+  explanation_languages: string[];
+  hotkey: string;
+  save_history: boolean;
+}
+
+/** What `get_settings` returns: the settings plus whether a key is saved (never the key). */
+export interface SettingsView extends Settings {
+  has_key: boolean;
+}

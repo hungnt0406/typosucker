@@ -7,6 +7,7 @@ pub mod replace;
 pub mod settings;
 pub mod types;
 
+use settings::{KeyringStore, SettingsStore};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, WindowEvent};
@@ -31,9 +32,19 @@ pub fn run() {
                 let _ = window.hide();
             }
         })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_settings,
+            commands::save_settings,
+            commands::test_connection,
+        ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            app.manage(SettingsStore::new(
+                app.path().app_config_dir()?.join("settings.json"),
+                Box::new(KeyringStore::new()),
+            ));
 
             let menu = MenuBuilder::new(app)
                 .item(&MenuItemBuilder::with_id("check", "Check text").build(app)?)

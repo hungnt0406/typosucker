@@ -1,0 +1,45 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  padding: 16px;
+}
+
+label {
+  display: block;
+  margin-bottom: 10px;
+}
+
+label.inline {
+  display: inline-block;
+  margin: 0 12px 4px 0;
+}
+
+input[type="text"],
+input[type="password"] {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+}
+
+fieldset {
+  margin: 0 0 12px;
+}
+
+.note {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(255, 170, 0, 0.18);
+}
+
+.buttons {
+  margin-top: 12px;
+}
+
+#status {
+  min-height: 1.5em;
+}
