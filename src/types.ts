@@ -84,3 +84,23 @@ export interface Settings {
 export interface SettingsView extends Settings {
   has_key: boolean;
 }
+
+export interface HistorySummary {
+  id: number;
+  /** RFC 3339, UTC. */
+  created_at: string;
+  detected_language: string;
+  /** First line of the original, at most 80 characters. */
+  first_line: string;
+  mistake_count: number;
+}
+
+export interface HistoryEntry {
+  id: number;
+  created_at: string;
+  original: string;
+  detected_language: string;
+  explanation_languages: string[];
+  model: string;
+  result: CheckResult;
+}

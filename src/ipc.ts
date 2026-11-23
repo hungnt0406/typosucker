@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Settings, SettingsView } from "./types";
+import type { HistoryEntry, HistorySummary, Settings, SettingsView } from "./types";
 
 // The only place in the UI that calls invoke(). Typed wrappers for each
 // Tauri command are added here by the tasks that create the commands.
@@ -16,3 +16,9 @@ export const saveSettings = (settings: Settings, apiKey: string | null, clearKey
 // `apiKey: null` tests with the saved key.
 export const testConnection = (settings: Settings, apiKey: string | null) =>
   call<void>("test_connection", { settings, apiKey });
+
+// Newest first; an empty query lists everything.
+export const historyList = (query: string) => call<HistorySummary[]>("history_list", { query });
+export const historyGet = (id: number) => call<HistoryEntry | null>("history_get", { id });
+export const historyDelete = (id: number) => call<void>("history_delete", { id });
+export const historyClear = () => call<void>("history_clear");

@@ -1,0 +1,187 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CheckResult, HistoryEntry, HistorySummary } from "../../src/types";
+
+vi.mock("../../src/ipc", () => ({
+  historyList: vi.fn(),
+  historyGet: vi.fn(),
+  historyDelete: vi.fn(),
+  historyClear: vi.fn(),
+}));
+
+import * as ipc from "../../src/ipc";
+import { initHistory } from "../../src/history/history";
+
+const summaries: HistorySummary[] = [
+  { id: 2, created_at: "2026-11-23T10:30:00Z", detected_language: "English", first_line: "She go to school", mistake_count: 2 },
+  { id: 1, created_at: "2026-11-22T08:00:00Z", detected_language: "Japanese", first_line: "私は学校に行く", mistake_count: 1 },
+];
+
+const result: CheckResult = {
+  detected_language: "English",
+  mistakes: [
+    {
+      start: 4,
+      end: 6,
+      wrong: "go",
+      fix: "went",
+      category: "verb tense",
+      explanations: { English: "Past tense needed." },
+      located: true,
+    },
+  ],
+  corrected: "She went to school yesterday",
+  styles: {
+    casual: "Yesterday she went to school",
+    elegant: "She attended school yesterday",
+    fun: "She zoomed off to school yesterday",
+    professional: "She attended school the previous day",
+  },
+  suggestions: [],
+};
+
+const entry: HistoryEntry = {
+  id: 2,
+  created_at: "2026-11-23T10:30:00Z",
+  original: "She go to school yesterday",
+  detected_language: "English",
+  explanation_languages: ["English"],
+  model: "gpt-x",
+  result,
+};
+
+const flush = () => vi.advanceTimersByTimeAsync(0);
+
+async function mount(): Promise<HTMLElement> {
+  const root = document.createElement("div");
+  document.body.replaceChildren(root);
+  await initHistory(root);
+  return root;
+}
+
+const rows = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("#list li")];
+const search = (root: HTMLElement, text: string) => {
+  const box = root.querySelector<HTMLInputElement>("#search")!;
+  box.value = text;
+  box.dispatchEvent(new Event("input"));
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.useFakeTimers();
+  vi.mocked(ipc.historyList).mockResolvedValue(summaries);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("history window", () => {
+  it("lists each check with date, language, first line and mistake count", async () => {
+    const root = await mount();
+    expect(ipc.historyList).toHaveBeenCalledWith("");
+    const [first, second] = rows(root);
+    expect(first.querySelector(".date")!.textContent).toBe(new Date("2026-11-23T10:30:00Z").toLocaleString());
+    expect(first.querySelector(".language")!.textContent).toBe("English");
+    expect(first.querySelector(".first-line")!.textContent).toBe("She go to school");
+    expect(first.querySelector(".count")!.textContent).toBe("2 mistakes");
+    expect(second.querySelector(".first-line")!.textContent).toBe("私は学校に行く");
+    expect(second.querySelector(".count")!.textContent).toBe("1 mistake");
+  });
+
+  it("searches with the typed text, 200 ms after the last keystroke", async () => {
+    const root = await mount();
+    vi.mocked(ipc.historyList).mockClear();
+    search(root, "g");
+    await vi.advanceTimersByTimeAsync(150);
+    search(root, "go");
+    await vi.advanceTimersByTimeAsync(199);
+    expect(ipc.historyList).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ipc.historyList).toHaveBeenCalledTimes(1);
+    expect(ipc.historyList).toHaveBeenCalledWith("go");
+  });
+
+  it("shows only the rows the search returns", async () => {
+    const root = await mount();
+    vi.mocked(ipc.historyList).mockResolvedValue([summaries[0]]);
+    search(root, "go");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(rows(root)).toHaveLength(1);
+  });
+
+  it("opens an entry with its original text, Copy buttons and no Replace", async () => {
+    const root = await mount();
+    vi.mocked(ipc.historyGet).mockResolvedValue(entry);
+    rows(root)[0].querySelector<HTMLElement>(".open")!.click();
+    await flush();
+    expect(ipc.historyGet).toHaveBeenCalledWith(2);
+    const detail = root.querySelector("#detail")!;
+    expect(detail.textContent).toContain("She go to school yesterday");
+    expect(detail.textContent).toContain("She went to school yesterday");
+    expect(detail.textContent).toContain("She zoomed off to school yesterday");
+    expect(detail.querySelectorAll("button.copy").length).toBeGreaterThan(0);
+    expect(detail.querySelectorAll("button.replace")).toHaveLength(0);
+  });
+
+  it("deletes an entry and drops its row", async () => {
+    const root = await mount();
+    vi.mocked(ipc.historyDelete).mockResolvedValue(undefined);
+    vi.mocked(ipc.historyList).mockResolvedValue([summaries[1]]);
+    rows(root)[0].querySelector<HTMLElement>(".delete")!.click();
+    await flush();
+    expect(ipc.historyDelete).toHaveBeenCalledWith(2);
+    expect(rows(root)).toHaveLength(1);
+    expect(rows(root)[0].querySelector(".first-line")!.textContent).toBe("私は学校に行く");
+  });
+
+  it("closes the detail when its entry is deleted", async () => {
+    const root = await mount();
+    vi.mocked(ipc.historyGet).mockResolvedValue(entry);
+    vi.mocked(ipc.historyDelete).mockResolvedValue(undefined);
+    rows(root)[0].querySelector<HTMLElement>(".open")!.click();
+    await flush();
+    vi.mocked(ipc.historyList).mockResolvedValue([summaries[1]]);
+    rows(root)[0].querySelector<HTMLElement>(".delete")!.click();
+    await flush();
+    expect(root.querySelector("#detail")!.textContent).toBe("");
+  });
+
+  it("does not clear when the confirmation is declined", async () => {
+    const root = await mount();
+    vi.stubGlobal("confirm", vi.fn(() => false));
+    root.querySelector<HTMLElement>("#clear_all")!.click();
+    await flush();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(ipc.historyClear).not.toHaveBeenCalled();
+    expect(rows(root)).toHaveLength(2);
+  });
+
+  it("clears everything once confirmed", async () => {
+    const root = await mount();
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.mocked(ipc.historyClear).mockResolvedValue(undefined);
+    vi.mocked(ipc.historyList).mockResolvedValue([]);
+    root.querySelector<HTMLElement>("#clear_all")!.click();
+    await flush();
+    expect(ipc.historyClear).toHaveBeenCalledTimes(1);
+    expect(rows(root)).toHaveLength(0);
+  });
+
+  it("shows a History error instead of the list", async () => {
+    vi.mocked(ipc.historyList).mockRejectedValue({ kind: "History", message: "unable to open database file" });
+    const root = await mount();
+    expect(root.querySelector("#error")!.textContent).toBe("unable to open database file");
+    expect(root.querySelector<HTMLElement>("#list")!.hidden).toBe(true);
+  });
+
+  it("brings the list back when a later search succeeds", async () => {
+    vi.mocked(ipc.historyList).mockRejectedValueOnce({ kind: "History", message: "boom" });
+    const root = await mount();
+    vi.mocked(ipc.historyList).mockResolvedValue(summaries);
+    search(root, "a");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(root.querySelector("#error")!.textContent).toBe("");
+    expect(rows(root)).toHaveLength(2);
+  });
+});

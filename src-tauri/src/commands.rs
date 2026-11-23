@@ -1,6 +1,7 @@
 //! Tauri commands: the only entry points the UI calls.
 
 use crate::ai_client;
+use crate::history::{HistoryEntry, HistoryState, HistorySummary};
 use crate::settings::{Settings, SettingsStore, SettingsView};
 use crate::types::AppError;
 use tauri::State;
@@ -33,4 +34,26 @@ pub async fn test_connection(
         None => store.api_key()?,
     };
     ai_client::test_connection(&settings.ai_config(key)?).await
+}
+
+// History. Each command fails with the open error when the store did not open.
+
+#[tauri::command]
+pub fn history_list(history: State<'_, HistoryState>, query: Option<String>) -> Result<Vec<HistorySummary>, AppError> {
+    history.store()?.list(query.as_deref())
+}
+
+#[tauri::command]
+pub fn history_get(history: State<'_, HistoryState>, id: i64) -> Result<Option<HistoryEntry>, AppError> {
+    history.store()?.get(id)
+}
+
+#[tauri::command]
+pub fn history_delete(history: State<'_, HistoryState>, id: i64) -> Result<(), AppError> {
+    history.store()?.delete(id)
+}
+
+#[tauri::command]
+pub fn history_clear(history: State<'_, HistoryState>) -> Result<(), AppError> {
+    history.store()?.clear()
 }

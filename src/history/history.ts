@@ -1,2 +1,122 @@
-// History window entry. Filled in by Task 4.
-export {};
+import "./history.css";
+import { historyClear, historyDelete, historyGet, historyList } from "../ipc";
+import { renderResult } from "../panel/render";
+import type { AppError, HistorySummary } from "../types";
+
+const SEARCH_DELAY_MS = 200;
+
+const errorText = (e: unknown) => (e as Partial<AppError>).message ?? String(e);
+
+function row(h: HistorySummary): HTMLLIElement {
+  const li = document.createElement("li");
+  li.dataset.id = String(h.id);
+  const open = document.createElement("button");
+  open.className = "open";
+  const part = (cls: string, text: string) => {
+    const s = document.createElement("span");
+    s.className = cls;
+    s.textContent = text;
+    return s;
+  };
+  open.append(
+    part("date", new Date(h.created_at).toLocaleString()),
+    part("language", h.detected_language),
+    part("first-line", h.first_line),
+    part("count", `${h.mistake_count} ${h.mistake_count === 1 ? "mistake" : "mistakes"}`),
+  );
+  const del = document.createElement("button");
+  del.className = "delete";
+  del.textContent = "Delete";
+  li.append(open, del);
+  return li;
+}
+
+export async function initHistory(root: HTMLElement): Promise<void> {
+  root.innerHTML = `
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="Search your texts">
+      <button id="clear_all">Clear all</button>
+    </div>
+    <p id="error" role="alert"></p>
+    <ul id="list"></ul>
+    <div id="detail"></div>`;
+  const $ = <T extends HTMLElement>(sel: string) => root.querySelector<T>(sel)!;
+  const list = $<HTMLUListElement>("#list");
+  const error = $("#error");
+  const detail = $("#detail");
+  const searchBox = $<HTMLInputElement>("#search");
+  let openId: number | null = null;
+  let latest = 0; // only the newest request may update the list
+
+  const fail = (e: unknown) => {
+    error.textContent = errorText(e);
+    list.hidden = true;
+  };
+
+  const refresh = async () => {
+    const mine = ++latest;
+    try {
+      const items = await historyList(searchBox.value);
+      if (mine !== latest) return;
+      error.textContent = "";
+      list.hidden = false;
+      list.replaceChildren(...items.map(row));
+    } catch (e) {
+      if (mine === latest) fail(e);
+    }
+  };
+
+  const closeDetail = () => {
+    openId = null;
+    detail.replaceChildren();
+  };
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  searchBox.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(refresh, SEARCH_DELAY_MS);
+  });
+
+  list.addEventListener("click", async (ev) => {
+    const target = ev.target as HTMLElement;
+    const li = target.closest<HTMLElement>("li");
+    if (!li) return;
+    const id = Number(li.dataset.id);
+    try {
+      if (target.closest(".delete")) {
+        await historyDelete(id);
+        if (openId === id) closeDetail();
+        await refresh();
+      } else if (target.closest(".open")) {
+        const entry = await historyGet(id);
+        if (!entry) return refresh(); // gone since the list was drawn
+        openId = id;
+        const original = document.createElement("p");
+        original.className = "original";
+        original.textContent = entry.original;
+        const result = document.createElement("div");
+        // Copy is wired in Task 8 (the History window passes `onCopy` then).
+        renderResult(result, entry.result, { allowReplace: false });
+        detail.replaceChildren(original, result);
+      }
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+  $("#clear_all").addEventListener("click", async () => {
+    if (!confirm("Delete all history? This cannot be undone.")) return;
+    try {
+      await historyClear();
+      closeDetail();
+      await refresh();
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+  await refresh();
+}
+
+const app = document.getElementById("app");
+if (app) void initHistory(app);

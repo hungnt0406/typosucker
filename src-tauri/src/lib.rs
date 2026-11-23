@@ -7,6 +7,7 @@ pub mod replace;
 pub mod settings;
 pub mod types;
 
+use history::{HistoryState, HistoryStore};
 use settings::{KeyringStore, SettingsStore};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
@@ -36,6 +37,10 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::test_connection,
+            commands::history_list,
+            commands::history_get,
+            commands::history_delete,
+            commands::history_clear,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -45,6 +50,12 @@ pub fn run() {
                 app.path().app_config_dir()?.join("settings.json"),
                 Box::new(KeyringStore::new()),
             ));
+
+            // A store that fails to open is kept as an error: checks still work and
+            // the History window shows the message.
+            app.manage(HistoryState(HistoryStore::open(
+                &app.path().app_data_dir()?.join("history.sqlite3"),
+            )));
 
             let menu = MenuBuilder::new(app)
                 .item(&MenuItemBuilder::with_id("check", "Check text").build(app)?)
