@@ -33,8 +33,9 @@ PRIMARY and active window), `wl-clipboard-rs` (Wayland PRIMARY). Dev only:
 
 - One codebase builds a macOS `.app` (Apple Silicon) and a Linux AppImage and
   `.deb` (FR-001).
-- `npm test` from the repo root runs `cargo test` (in `src-tauri`) and Vitest,
-  exits non-zero if any fails, and never reaches the network (FR-060, SC-005).
+- `npm test` from the repo root runs the TypeScript type check
+  (`tsc --noEmit`), `cargo test` (in `src-tauri`) and Vitest, exits non-zero
+  if any fails, and never reaches the network (FR-060, SC-005).
 - Default hotkey: ⌥⌘G on macOS (accelerator `Alt+Command+G`), Ctrl+Alt+G on
   Linux (accelerator `Control+Alt+G`) (FR-010).
 - Text limit 4000 characters after trimming (FR-015). Request timeout 45 s
@@ -150,9 +151,10 @@ needs 5. Task 7 needs 2, 3 and 6. Task 8 needs 5 and 7. Task 9 needs all.
 - [ ] **Step 2:** Scaffold Tauri 2 + Vite vanilla-ts by hand or with
   `cargo tauri init` (do not use a template that adds a UI framework).
   Product name `Typosucker`, identifier `dev.typosucker.app`.
-- [ ] **Step 3:** `package.json` scripts: `test:rust` =
-  `cargo test --manifest-path src-tauri/Cargo.toml`, `test:ui` =
-  `vitest run`, `test` = `npm run test:rust && npm run test:ui`.
+- [ ] **Step 3:** `package.json` scripts: `typecheck` = `tsc --noEmit`,
+  `test:rust` = `cargo test --manifest-path src-tauri/Cargo.toml`,
+  `test:ui` = `vitest run`, `test` =
+  `npm run typecheck && npm run test:rust && npm run test:ui`.
 - [ ] **Step 4:** Write failing tests: Rust unit test that a `CheckResult`
   round-trips through `serde_json` with the exact field names above; Vitest
   smoke test that `src/types.ts` exports the style keys
@@ -167,6 +169,25 @@ needs 5. Task 7 needs 2, 3 and 6. Task 8 needs 5 and 7. Task 9 needs all.
   and confirm the tray icon and menu appear and there is no Dock icon.
   Note the result in the commit message.
 - [ ] **Step 7:** Commit: `feat: scaffold Tauri app, tray shell, npm test`.
+
+**Follow-up (owner-approved, after the first build in commit `d5246bd`):**
+Steps 1–7 are already done in `d5246bd` and were reviewed; do not redo them.
+The open item is the type check:
+
+- [ ] **Step 8:** Add the `typecheck` script and put it first in `test` as in
+  Step 3. Run `npm test` and see it fail: `tsc --noEmit` currently exits 2
+  because `vite.config.ts` uses `node:path` and `__dirname` without Node type
+  declarations.
+- [ ] **Step 9:** Fix `vite.config.ts` without adding any dependency (no
+  `@types/node`). For example, give the Rollup inputs as paths relative to the
+  project root (`"index.html"`, `"history.html"`, `"settings.html"`) and
+  drop the `node:path` import. `npm run build:ui` must still emit all three
+  pages into `dist/`.
+- [ ] **Step 10:** `npm test` exits 0 (type check, Rust and Vitest), and
+  `npm run build:ui` lists `dist/index.html`, `dist/history.html` and
+  `dist/settings.html`. Update `AGENTS.md` `## Tests` only if its wording no
+  longer matches.
+- [ ] **Step 11:** Commit: `fix: type-check config and run tsc in npm test`.
 
 ### Task 2: AI client (prompt, request, lenient parsing)
 
