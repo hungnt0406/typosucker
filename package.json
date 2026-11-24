@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build:ui": "vite build",
-    "build": "npm run build:ui",
+    "build": "cargo tauri build",
     "typecheck": "tsc --noEmit",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "test:ui": "vitest run",
