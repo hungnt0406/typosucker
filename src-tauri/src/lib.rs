@@ -3,12 +3,13 @@ pub mod capture;
 pub mod commands;
 pub mod history;
 pub mod hotkey;
+pub mod panel_place;
 pub mod replace;
 pub mod settings;
 pub mod types;
 
 use history::{HistoryState, HistoryStore};
-use hotkey::{register_hotkey, trigger_check, wants_check, HotkeyState, PanelState};
+use hotkey::{hide_panel_window, register_hotkey, trigger_check, wants_check, HotkeyState, PanelState};
 use settings::{KeyringStore, SettingsStore};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
@@ -19,6 +20,17 @@ fn show_window(app: &AppHandle, label: &str) {
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.show();
         let _ = w.set_focus();
+    }
+}
+
+/// Hides a window. The panel goes through `hide_panel_window`, which first
+/// remembers where it is; History and Settings are just hidden.
+fn hide_window(window: &tauri::Window) {
+    match window.app_handle().get_webview_window(window.label()) {
+        Some(w) if w.label() == "panel" => hide_panel_window(&w),
+        _ => {
+            let _ = window.hide();
+        }
     }
 }
 
@@ -52,13 +64,13 @@ pub fn run() {
             // Closing a window hides it, so the tray can show it again.
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = window.hide();
+                hide_window(window);
             }
             // The panel hides when it loses focus, unless a request is running.
             WindowEvent::Focused(false) if window.label() == "panel" => {
                 let running = window.app_handle().state::<PanelState>().request_running.load(Ordering::SeqCst);
                 if !running {
-                    let _ = window.hide();
+                    hide_window(window);
                 }
             }
             _ => {}

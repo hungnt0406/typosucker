@@ -1,6 +1,7 @@
 //! Global hotkey, `--check`, and opening the panel (FR-003, FR-010, FR-013, FR-020).
 
 use crate::capture::{capture_system, detect_platform, Platform};
+use crate::panel_place::{place, Rect};
 use crate::settings::SettingsStore;
 use crate::types::{AppError, Captured};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -30,6 +31,8 @@ pub struct HotkeyState(pub Mutex<Option<String>>);
 pub struct PanelState {
     pub captured: Mutex<Option<Captured>>,
     pub request_running: AtomicBool,
+    /// Where the panel was when it was last hidden; in memory only (FR-008).
+    pub geometry: Mutex<Option<Rect>>,
     /// The running check: its id and the token that aborts it.
     request: Mutex<Option<(u64, CancellationToken)>>,
     last_request_id: AtomicU64,
@@ -142,11 +145,23 @@ pub fn run_check(ui: &dyn Ui, configured: bool, capture: impl FnOnce() -> Result
     }
 }
 
-/// Top-left of a window of `win` size centred on a monitor; a window bigger
-/// than the monitor starts at the monitor's top-left corner.
-pub fn centered(mon_pos: (i32, i32), mon_size: (u32, u32), win: (u32, u32)) -> (i32, i32) {
-    let offset = |mon: u32, win: u32| (mon.saturating_sub(win) / 2) as i32;
-    (mon_pos.0 + offset(mon_size.0, win.0), mon_pos.1 + offset(mon_size.1, win.1))
+/// Hides the panel after remembering its rectangle (in memory only, FR-006).
+/// A rectangle the window system will not report is not remembered, and a
+/// panel that is already hidden keeps what was remembered.
+pub fn hide_panel_window(w: &tauri::WebviewWindow) {
+    if let Ok(false) = w.is_visible() {
+        return;
+    }
+    let rect = match (w.outer_position(), w.outer_size()) {
+        (Ok(p), Ok(s)) => Some(Rect { x: p.x, y: p.y, w: s.width, h: s.height }),
+        _ => None,
+    };
+    *w.app_handle().state::<PanelState>().geometry.lock().unwrap() = rect;
+    let _ = w.hide();
+}
+
+fn monitor_rect(m: &tauri::Monitor) -> (Rect, f64) {
+    (Rect { x: m.position().x, y: m.position().y, w: m.size().width, h: m.size().height }, m.scale_factor())
 }
 
 pub(crate) struct TauriUi<'a>(pub &'a AppHandle);
@@ -169,9 +184,14 @@ impl Ui for TauriUi<'_> {
             .ok()
             .and_then(|p| self.0.monitor_from_point(p.x, p.y).ok().flatten())
             .or_else(|| self.0.primary_monitor().ok().flatten());
-        if let (Some(m), Ok(size)) = (monitor, w.outer_size()) {
-            let (x, y) = centered((m.position().x, m.position().y), (m.size().width, m.size().height), (size.width, size.height));
-            let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+        let monitors: Vec<_> = self.0.available_monitors().unwrap_or_default().iter().map(monitor_rect).collect();
+        let fallback = monitor.as_ref().map(monitor_rect).or_else(|| monitors.first().copied());
+        // No monitor to place on: just show, as before.
+        if let Some(fallback) = fallback {
+            let remembered = *self.0.state::<PanelState>().geometry.lock().unwrap();
+            let r = place(remembered, &monitors, fallback);
+            let _ = w.set_size(tauri::PhysicalSize::new(r.w, r.h));
+            let _ = w.set_position(tauri::PhysicalPosition::new(r.x, r.y));
         }
         let _ = w.show();
         let _ = w.set_focus();
@@ -479,12 +499,4 @@ mod tests {
         assert_eq!(run_exclusive(&gate, || 3), Some(3));
     }
 
-    #[test]
-    fn window_is_centred_on_the_monitor() {
-        assert_eq!(centered((0, 0), (1920, 1080), (640, 720)), (640, 180));
-        // A second monitor to the left has a negative origin.
-        assert_eq!(centered((-1440, 0), (1440, 900), (640, 720)), (-1040, 90));
-        // A window bigger than the monitor starts at its top-left corner.
-        assert_eq!(centered((100, 50), (500, 500), (640, 720)), (100, 50));
-    }
 }
