@@ -3,7 +3,7 @@
 use crate::capture::{capture_system, detect_platform, Platform};
 use crate::settings::SettingsStore;
 use crate::types::{AppError, Captured};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -153,21 +153,52 @@ impl Ui for TauriUi<'_> {
     }
 }
 
+/// True while a check is capturing or opening the panel.
+static CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Runs `f` unless another `run_exclusive` on `gate` is still running; then
+/// it returns `None` and does nothing. Two captures at once would read each
+/// other's clipboard restore as the selection.
+fn run_exclusive<T>(gate: &AtomicBool, f: impl FnOnce() -> T) -> Option<T> {
+    if gate.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    // Opens the gate again even if `f` panics.
+    struct Open<'a>(&'a AtomicBool);
+    impl Drop for Open<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    let _open = Open(gate);
+    Some(f())
+}
+
 /// The one entry point for the hotkey, the tray `check` item and `--check`.
-/// Capture can wait up to 300 ms, so it runs off the caller's thread.
+/// Capture can wait up to 300 ms, so it runs off the caller's thread. A
+/// trigger that arrives while a check is running is dropped.
 pub fn trigger_check(app: &AppHandle) {
     eprintln!("trigger_check");
     let app = app.clone();
     std::thread::spawn(move || {
-        let configured = app.state::<SettingsStore>().is_configured();
-        run_check(&TauriUi(&app), configured, capture_system);
+        let ran = run_exclusive(&CHECK_IN_FLIGHT, || {
+            let configured = app.state::<SettingsStore>().is_configured();
+            run_check(&TauriUi(&app), configured, capture_system);
+        });
+        if ran.is_none() {
+            eprintln!("trigger_check dropped: a check is already running");
+        }
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::{capture, ClipSnapshot, Clipboard, Desktop, Keys, Selection};
+    use crate::types::SourceApp;
     use std::cell::RefCell;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -305,6 +336,110 @@ mod tests {
             assert!(ui.log.borrow().is_empty(), "nothing is shown or stored before the capture");
             Ok(captured("x"))
         });
+    }
+
+    /// Fake macOS clipboard: text plus a change count, like NSPasteboard.
+    struct Clip(Mutex<(String, u64)>);
+
+    impl Clip {
+        fn text(&self) -> String {
+            self.0.lock().unwrap().0.clone()
+        }
+    }
+
+    impl Clipboard for Clip {
+        fn snapshot(&self) -> ClipSnapshot {
+            ClipSnapshot { items: vec![vec![("text".into(), self.text().into_bytes())]] }
+        }
+        fn restore(&self, s: &ClipSnapshot) {
+            let mut st = self.0.lock().unwrap();
+            st.0 = String::from_utf8(s.items[0][0].1.clone()).unwrap();
+            st.1 += 1;
+        }
+        fn change_count(&self) -> u64 {
+            self.0.lock().unwrap().1
+        }
+        fn read_text(&self) -> Option<String> {
+            Some(self.text())
+        }
+        fn write_text(&self, _t: &str) {}
+    }
+
+    /// Cmd+C puts "S" on the clipboard. The first call then pauses until
+    /// released, so a second trigger arrives in the middle of that capture.
+    struct PausingKeys<'a> {
+        clip: &'a Clip,
+        paused: Mutex<mpsc::Sender<()>>,
+        release: Mutex<mpsc::Receiver<()>>,
+        first: AtomicBool,
+    }
+
+    impl Keys for PausingKeys<'_> {
+        fn copy(&self) {
+            let mut st = self.clip.0.lock().unwrap();
+            st.0 = "S".into();
+            st.1 += 1;
+            drop(st);
+            if !self.first.swap(true, Ordering::SeqCst) {
+                self.paused.lock().unwrap().send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+        }
+        fn paste(&self) {}
+    }
+
+    struct Desk;
+
+    impl Desktop for Desk {
+        fn frontmost(&self) -> Option<SourceApp> {
+            None
+        }
+        fn primary_selection(&self) -> Option<Selection> {
+            None
+        }
+        fn accessibility_trusted(&self) -> bool {
+            true
+        }
+        fn focus(&self, _app: &SourceApp) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_trigger_during_a_capture_cannot_corrupt_the_clipboard() {
+        let clip = Clip(Mutex::new(("A".into(), 7)));
+        let (paused_tx, paused_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let keys = PausingKeys {
+            clip: &clip,
+            paused: Mutex::new(paused_tx),
+            release: Mutex::new(release_rx),
+            first: AtomicBool::new(false),
+        };
+        let gate = AtomicBool::new(false);
+        let capture_once = || capture(Platform::MacOs, &clip, &keys, &Desk, Duration::from_millis(500));
+
+        let (first, second) = std::thread::scope(|s| {
+            let first = s.spawn(|| run_exclusive(&gate, capture_once));
+            // Capture 1 has copied "S" and has not restored "A" yet.
+            paused_rx.recv().unwrap();
+            let second = run_exclusive(&gate, capture_once);
+            release_tx.send(()).unwrap();
+            (first.join().unwrap(), second)
+        });
+
+        assert!(second.is_none(), "the overlapping capture must not run");
+        assert_eq!(first.unwrap().unwrap().text, "S", "capture 1 reads the selection");
+        assert_eq!(clip.text(), "A", "the original clipboard survives");
+    }
+
+    #[test]
+    fn a_new_trigger_runs_after_the_last_one_finished_even_if_it_panicked() {
+        let gate = AtomicBool::new(false);
+        assert_eq!(run_exclusive(&gate, || 1), Some(1));
+        assert_eq!(run_exclusive(&gate, || 2), Some(2));
+        let _ = std::panic::catch_unwind(|| run_exclusive(&gate, || panic!("capture failed")));
+        assert_eq!(run_exclusive(&gate, || 3), Some(3));
     }
 
     #[test]
