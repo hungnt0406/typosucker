@@ -7,6 +7,7 @@
 //! thread and wait. Everything else, the waits included, stays on the worker.
 
 use super::Keys;
+use crate::types::AppError;
 
 /// Runs `f` on the main thread and returns when it is done.
 pub trait MainThread: Send + Sync {
@@ -16,12 +17,21 @@ pub trait MainThread: Send + Sync {
 /// `Keys` whose every call runs on the main thread (`M`).
 pub struct OnMain<K, M>(pub K, pub M);
 
-impl<K: Keys, M: MainThread> Keys for OnMain<K, M> {
-    fn copy(&self) {
-        self.1.run(&mut || self.0.copy());
+impl<K, M: MainThread> OnMain<K, M> {
+    /// Runs `f` on the main thread and hands back what it returned.
+    fn on_main(&self, f: impl Fn() -> Result<(), AppError> + Sync) -> Result<(), AppError> {
+        let mut out = Ok(());
+        self.1.run(&mut || out = f());
+        out
     }
-    fn paste(&self) {
-        self.1.run(&mut || self.0.paste());
+}
+
+impl<K: Keys, M: MainThread> Keys for OnMain<K, M> {
+    fn copy(&self) -> Result<(), AppError> {
+        self.on_main(|| self.0.copy())
+    }
+    fn paste(&self) -> Result<(), AppError> {
+        self.on_main(|| self.0.paste())
     }
 }
 
@@ -79,6 +89,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::*;
     use super::*;
+    use crate::types::AppError;
     use std::sync::Mutex;
 
     /// Records which thread each call arrived on.
@@ -86,11 +97,13 @@ mod tests {
     struct Threads(Mutex<Vec<(&'static str, Option<String>)>>);
 
     impl Keys for Threads {
-        fn copy(&self) {
+        fn copy(&self) -> Result<(), AppError> {
             self.0.lock().unwrap().push(("copy", std::thread::current().name().map(Into::into)));
+            Ok(())
         }
-        fn paste(&self) {
+        fn paste(&self) -> Result<(), AppError> {
             self.0.lock().unwrap().push(("paste", std::thread::current().name().map(Into::into)));
+            Err(AppError::Other("paste failed".into()))
         }
     }
 
@@ -98,8 +111,8 @@ mod tests {
     fn copy_and_paste_run_on_the_main_thread_and_are_done_when_the_call_returns() {
         let keys = OnMain(Threads::default(), ScopedThread);
         let caller = std::thread::current().name().map(String::from);
-        keys.copy();
-        keys.paste();
+        assert_eq!(keys.copy(), Ok(()));
+        assert_eq!(keys.paste(), Err(AppError::Other("paste failed".into())), "the error crosses back from the main thread");
         let seen = keys.0 .0.lock().unwrap();
         let main = Some(FAKE_MAIN.to_string());
         assert_eq!(*seen, [("copy", main.clone()), ("paste", main)]);

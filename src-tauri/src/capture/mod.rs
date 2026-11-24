@@ -248,10 +248,10 @@ pub trait Clipboard: Send + Sync {
 }
 
 pub trait Keys: Send + Sync {
-    /// Cmd+C on macOS, Ctrl+C elsewhere.
-    fn copy(&self);
-    /// Cmd+V on macOS, Ctrl+V elsewhere.
-    fn paste(&self);
+    /// Cmd+C on macOS, Ctrl+C elsewhere. `Err` when the keys could not be sent.
+    fn copy(&self) -> Result<(), AppError>;
+    /// Cmd+V on macOS, Ctrl+V elsewhere. `Err` when the keys could not be sent.
+    fn paste(&self) -> Result<(), AppError>;
 }
 
 pub trait Desktop: Send + Sync {
@@ -266,31 +266,27 @@ pub trait Desktop: Send + Sync {
 pub struct EnigoKeys;
 
 impl EnigoKeys {
-    fn chord(letter: char) {
+    fn chord(letter: char) -> Result<(), AppError> {
+        let failed = |e: &dyn std::fmt::Display| AppError::Other(format!("could not send keys: {e}"));
         let modifier = if cfg!(target_os = "macos") { Key::Meta } else { Key::Control };
         // We check the Accessibility permission ourselves (FR-033); the
         // default settings would pop up the system prompt instead.
         let settings = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
-        let mut enigo = match Enigo::new(&settings) {
-            Ok(e) => e,
-            Err(e) => return eprintln!("cannot send keys: {e}"),
-        };
+        let mut enigo = Enigo::new(&settings).map_err(|e| failed(&e))?;
         // Always release the modifier, even when a press failed.
         let pressed = enigo.key(modifier, Direction::Press);
         let clicked = pressed.and_then(|_| enigo.key(Key::Unicode(letter), Direction::Click));
         let _ = enigo.key(modifier, Direction::Release);
-        if let Err(e) = clicked {
-            eprintln!("cannot send keys: {e}");
-        }
+        clicked.map_err(|e| failed(&e))
     }
 }
 
 impl Keys for EnigoKeys {
-    fn copy(&self) {
-        Self::chord('c');
+    fn copy(&self) -> Result<(), AppError> {
+        Self::chord('c')
     }
-    fn paste(&self) {
-        Self::chord('v');
+    fn paste(&self) -> Result<(), AppError> {
+        Self::chord('v')
     }
 }
 
@@ -381,11 +377,16 @@ pub fn capture(
 
 /// Cmd+C, wait for the clipboard to change, read it, put the old clipboard
 /// back. If it never changes there is no selection and nothing was touched.
+/// If the keys cannot be sent there is no selection either, and the clipboard
+/// is put back in case the failed send changed it.
 fn copy_selection(clip: &dyn Clipboard, keys: &dyn Keys, wait: Duration) -> Option<String> {
     const POLL: Duration = Duration::from_millis(10);
     let saved = clip.snapshot();
     let before = clip.change_count();
-    keys.copy();
+    if keys.copy().is_err() {
+        clip.restore(&saved);
+        return None;
+    }
 
     let start = std::time::Instant::now();
     while clip.change_count() == before {
@@ -457,19 +458,26 @@ mod tests {
         log: Log,
         clip: Arc<FakeClip>,
         selection: Option<String>,
+        /// The key send fails (enigo could not create or send).
+        fails: bool,
     }
 
     impl Keys for FakeKeys {
-        fn copy(&self) {
+        fn copy(&self) -> Result<(), AppError> {
             self.log.lock().unwrap().push("copy".into());
+            if self.fails {
+                return Err(AppError::Other("could not send keys: fake".into()));
+            }
             if let Some(s) = &self.selection {
                 let mut st = self.clip.state.lock().unwrap();
                 st.0 = s.clone();
                 st.1 += 1;
             }
+            Ok(())
         }
-        fn paste(&self) {
+        fn paste(&self) -> Result<(), AppError> {
             self.log.lock().unwrap().push("paste".into());
+            Ok(())
         }
     }
 
@@ -511,7 +519,7 @@ mod tests {
         let log: Log = Arc::default();
         let clip = FakeClip::new(&log, "original clipboard");
         Rig {
-            keys: FakeKeys { log: log.clone(), clip: clip.clone(), selection: selection.map(String::from) },
+            keys: FakeKeys { log: log.clone(), clip: clip.clone(), selection: selection.map(String::from), fails: false },
             desk: FakeDesk { log: log.clone(), app: app(source), primary: primary.map(|p| Selection::Text(p.into())), trusted },
             clip,
             log,
@@ -545,6 +553,17 @@ mod tests {
         assert!(!c.from_selection);
         assert!(!c.replace_allowed);
         assert_eq!(calls(&r), ["snapshot", "copy"]);
+        assert_eq!(r.clip.text(), "original clipboard");
+    }
+
+    #[test]
+    fn macos_failed_copy_is_no_selection_and_the_clipboard_is_restored() {
+        let mut r = rig(Some("text"), None, "com.apple.TextEdit", true);
+        r.keys.fails = true;
+        let c = run(&r, Platform::MacOs).unwrap();
+        assert_eq!(c.text, "");
+        assert!(!c.from_selection && !c.replace_allowed);
+        assert_eq!(calls(&r), ["snapshot", "copy", "restore"]);
         assert_eq!(r.clip.text(), "original clipboard");
     }
 

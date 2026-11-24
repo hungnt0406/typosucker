@@ -1,7 +1,7 @@
 //! Replace: paste a version into the source app, then put the clipboard back
 //! (FR-032).
 
-use crate::capture::{ClipSnapshot, Clipboard, Desktop, Keys};
+use crate::capture::{ClipSnapshot, Clipboard, Desktop, Keys, Platform};
 use crate::types::{AppError, Captured};
 use std::time::Duration;
 use tauri::AppHandle;
@@ -79,10 +79,13 @@ impl<B: TextBackend> Clipboard for PluginClipboard<B> {
 
 /// Replaces the selection the panel was opened with by `text`.
 ///
-/// Order: snapshot, write, hide the panel, focus the source app, paste, wait,
-/// restore. When the source app cannot be focused nothing is pasted and the
-/// clipboard is not restored, so the owner can paste the text by hand.
+/// On macOS the Accessibility permission is checked first (FR-033): without
+/// it nothing is touched. Then: snapshot, write, hide the panel, focus the
+/// source app, paste, wait, restore. When the source app cannot be focused
+/// nothing is pasted and the clipboard is not restored, so the owner can paste
+/// the text by hand. When the keys cannot be sent the clipboard is restored.
 pub fn replace(
+    p: Platform,
     text: &str,
     cap: &Captured,
     clip: &dyn Clipboard,
@@ -96,12 +99,18 @@ pub fn replace(
         return Err(not_allowed());
     }
     let app = cap.source_app.as_ref().ok_or_else(not_allowed)?;
+    if p == Platform::MacOs && !desk.accessibility_trusted() {
+        return Err(AppError::Accessibility);
+    }
 
     let saved = clip.snapshot();
     clip.write_text(text);
     ui.hide_panel();
     desk.focus(app).map_err(|_| AppError::PasteFailed)?;
-    keys.paste();
+    if keys.paste().is_err() {
+        clip.restore(&saved);
+        return Err(AppError::PasteFailed);
+    }
     std::thread::sleep(wait);
     clip.restore(&saved);
     Ok(())
@@ -110,8 +119,9 @@ pub fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::Selection;
+    use crate::capture::{Platform, Selection};
     use crate::types::SourceApp;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
@@ -133,6 +143,17 @@ mod tests {
     struct Fake {
         log: Log,
         focus_fails: bool,
+        paste_fails: bool,
+        trusted: bool,
+        /// How often `accessibility_trusted` was asked (not part of the call log,
+        /// so the order tests stay as they are).
+        trust_checks: AtomicUsize,
+    }
+
+    impl Fake {
+        fn new(log: &Log) -> Self {
+            Fake { log: log.clone(), focus_fails: false, paste_fails: false, trusted: true, trust_checks: AtomicUsize::new(0) }
+        }
     }
 
     impl Clipboard for Fake {
@@ -156,11 +177,17 @@ mod tests {
     }
 
     impl Keys for Fake {
-        fn copy(&self) {
+        fn copy(&self) -> Result<(), AppError> {
             note(&self.log, "copy");
+            Ok(())
         }
-        fn paste(&self) {
+        fn paste(&self) -> Result<(), AppError> {
             note(&self.log, "paste");
+            if self.paste_fails {
+                Err(AppError::Other("could not send keys: fake".into()))
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -172,7 +199,8 @@ mod tests {
             None
         }
         fn accessibility_trusted(&self) -> bool {
-            true
+            self.trust_checks.fetch_add(1, Ordering::SeqCst);
+            self.trusted
         }
         fn focus(&self, app: &SourceApp) -> Result<(), AppError> {
             note(&self.log, format!("focus {}", app.id));
@@ -202,8 +230,15 @@ mod tests {
 
     fn run(cap: &Captured, focus_fails: bool, wait: Duration) -> (Result<(), AppError>, Log) {
         let log: Log = Arc::default();
-        let fake = Fake { log: log.clone(), focus_fails };
-        (replace("She went", cap, &fake, &fake, &fake, &fake, wait), log)
+        let fake = Fake { focus_fails, ..Fake::new(&log) };
+        (replace(Platform::MacOs, "She went", cap, &fake, &fake, &fake, &fake, wait), log)
+    }
+
+    /// Runs `replace` on `p` over `fake`; returns the result and the log.
+    fn run_on(p: Platform, fake: Fake) -> (Result<(), AppError>, Log, Fake) {
+        let log = fake.log.clone();
+        let result = replace(p, "She went", &captured(true), &fake, &fake, &fake, &fake, Duration::ZERO);
+        (result, log, fake)
     }
 
     #[test]
@@ -245,15 +280,58 @@ mod tests {
         assert_eq!(calls(&log), ["snapshot", "write She went", "hide", "focus com.apple.TextEdit"]);
     }
 
+    #[test]
+    fn macos_without_accessibility_is_refused_before_anything_is_touched() {
+        let log: Log = Arc::default();
+        let (result, log, fake) = run_on(Platform::MacOs, Fake { trusted: false, ..Fake::new(&log) });
+        assert_eq!(result, Err(AppError::Accessibility));
+        assert!(calls(&log).is_empty(), "no snapshot, write, hide, focus or paste: {:?}", calls(&log));
+        assert_eq!(fake.trust_checks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn macos_with_accessibility_runs_the_same_calls_as_before() {
+        let log: Log = Arc::default();
+        let (result, log, fake) = run_on(Platform::MacOs, Fake::new(&log));
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls(&log), ["snapshot", "write She went", "hide", "focus com.apple.TextEdit", "paste", "restore"]);
+        assert_eq!(fake.trust_checks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failed_paste_restores_the_original_clipboard_and_is_never_ok() {
+        let log: Log = Arc::default();
+        let (result, log, _) = run_on(Platform::MacOs, Fake { paste_fails: true, ..Fake::new(&log) });
+        assert_eq!(result, Err(AppError::PasteFailed));
+        // `Fake::restore` asserts that it gets the original snapshot back.
+        assert_eq!(
+            calls(&log),
+            ["snapshot", "write She went", "hide", "focus com.apple.TextEdit", "paste", "restore"]
+        );
+    }
+
+    #[test]
+    fn linux_x11_never_asks_for_accessibility() {
+        let log: Log = Arc::default();
+        // Even an untrusted desktop does not matter off macOS.
+        let (result, log, fake) = run_on(Platform::LinuxX11, Fake { trusted: false, ..Fake::new(&log) });
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls(&log), ["snapshot", "write She went", "hide", "focus com.apple.TextEdit", "paste", "restore"]);
+        assert_eq!(fake.trust_checks.load(Ordering::SeqCst), 0);
+    }
+
     /// Records the thread each call arrives on, for the main-thread boundary.
     struct ThreadKeys {
         log: Log,
     }
 
     impl Keys for ThreadKeys {
-        fn copy(&self) {}
-        fn paste(&self) {
+        fn copy(&self) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn paste(&self) -> Result<(), AppError> {
             note(&self.log, format!("paste on {}", std::thread::current().name().unwrap_or("?")));
+            Ok(())
         }
     }
 
@@ -266,14 +344,14 @@ mod tests {
         use crate::capture::OnMain;
 
         let log: Log = Arc::default();
-        let fake = Fake { log: log.clone(), focus_fails: false };
+        let fake = Fake::new(&log);
         let keys = OnMain(ThreadKeys { log: log.clone() }, ScopedThread);
         let wait = Duration::from_millis(60);
         let worker = std::thread::Builder::new().name("worker".into());
         let result = {
             let (cap, fake, keys) = (captured(true), &fake, &keys);
             std::thread::scope(|s| {
-                worker.spawn_scoped(s, move || replace("She went", &cap, fake, keys, fake, fake, wait)).unwrap().join().unwrap()
+                worker.spawn_scoped(s, move || replace(Platform::MacOs, "She went", &cap, fake, keys, fake, fake, wait)).unwrap().join().unwrap()
             })
         };
         assert_eq!(result, Ok(()));
@@ -309,8 +387,8 @@ mod tests {
     fn run_text_only(held: Option<&str>, focus_fails: bool) -> (Result<(), AppError>, Log) {
         let log: Log = Arc::default();
         let clip = PluginClipboard(TextOnly { log: log.clone(), held: held.map(Into::into) });
-        let fake = Fake { log: log.clone(), focus_fails };
-        (replace("She went", &captured(true), &clip, &fake, &fake, &fake, Duration::ZERO), log)
+        let fake = Fake { focus_fails, ..Fake::new(&log) };
+        (replace(Platform::LinuxX11, "She went", &captured(true), &clip, &fake, &fake, &fake, Duration::ZERO), log)
     }
 
     #[test]

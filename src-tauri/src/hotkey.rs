@@ -409,7 +409,7 @@ mod tests {
     }
 
     impl Keys for PausingKeys<'_> {
-        fn copy(&self) {
+        fn copy(&self) -> Result<(), AppError> {
             let mut st = self.clip.0.lock().unwrap();
             st.0 = "S".into();
             st.1 += 1;
@@ -418,8 +418,11 @@ mod tests {
                 self.paused.lock().unwrap().send(()).unwrap();
                 self.release.lock().unwrap().recv().unwrap();
             }
+            Ok(())
         }
-        fn paste(&self) {}
+        fn paste(&self) -> Result<(), AppError> {
+            Ok(())
+        }
     }
 
     struct Desk;
