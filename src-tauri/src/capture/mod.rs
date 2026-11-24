@@ -28,6 +28,60 @@ pub use macos::{MacClipboard, MacDesktop};
 pub const CAPTURE_WAIT: Duration = Duration::from_millis(300);
 /// FR-015: longest text that is sent, counted in characters after trimming.
 pub const MAX_CHARS: usize = 4000;
+/// FR-015: safety cap for reading a Linux selection (1 MB).
+pub const MAX_SELECTION_BYTES: usize = 1_048_576;
+
+/// A PRIMARY selection read in full. `TooLarge` holds the first
+/// `MAX_SELECTION_BYTES` (cut on a UTF-8 char boundary) of a bigger selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Selection {
+    Text(String),
+    TooLarge(String),
+}
+
+/// Turns the bytes of a selection into a `Selection`: lossy UTF-8, and
+/// `TooLarge` (cut on a char boundary, at most `max_bytes`) when `too_large`.
+fn selection_from(mut bytes: Vec<u8>, too_large: bool, max_bytes: usize) -> Selection {
+    if !too_large {
+        return Selection::Text(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    bytes.truncate(max_bytes);
+    // The cut may split a character: drop the incomplete tail.
+    if let Err(e) = std::str::from_utf8(&bytes) {
+        if e.error_len().is_none() {
+            bytes.truncate(e.valid_up_to());
+        }
+    }
+    let mut s = String::from_utf8_lossy(&bytes).into_owned();
+    // Lossy conversion can grow the text (3 bytes per bad byte).
+    while s.len() > max_bytes {
+        s.pop();
+    }
+    Selection::TooLarge(s)
+}
+
+/// All bytes of a selection read to the end, when `bytes` may hold one byte
+/// more than `max_bytes` so that "too large" can be told apart.
+pub fn selection_from_bytes(bytes: Vec<u8>, max_bytes: usize) -> Selection {
+    let too_large = bytes.len() > max_bytes;
+    selection_from(bytes, too_large, max_bytes)
+}
+
+/// X11 INCR reassembly: chunks are joined in order; a zero-length chunk ends
+/// the transfer; reading stops as soon as more than `max_bytes` have arrived.
+pub fn assemble_incr(chunks: impl IntoIterator<Item = Vec<u8>>, max_bytes: usize) -> Selection {
+    let mut bytes = Vec::new();
+    for chunk in chunks {
+        if chunk.is_empty() {
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > max_bytes {
+            return selection_from(bytes, true, max_bytes);
+        }
+    }
+    selection_from(bytes, false, max_bytes)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -78,7 +132,7 @@ pub trait Keys: Send + Sync {
 
 pub trait Desktop: Send + Sync {
     fn frontmost(&self) -> Option<SourceApp>;
-    fn primary_selection(&self) -> Option<String>;
+    fn primary_selection(&self) -> Option<Selection>;
     fn accessibility_trusted(&self) -> bool;
     fn focus(&self, app: &SourceApp) -> Result<(), AppError>;
 }
@@ -164,21 +218,30 @@ pub fn capture(
         a
     });
 
-    let raw = match p {
+    let selection = match p {
         Platform::MacOs => {
             if !desk.accessibility_trusted() {
                 return Err(AppError::Accessibility);
             }
-            copy_selection(clip, keys, wait)
+            copy_selection(clip, keys, wait).map(Selection::Text)
         }
         Platform::LinuxX11 | Platform::LinuxWayland => desk.primary_selection(),
     };
 
-    let text = raw.unwrap_or_default().trim().to_string();
-    let from_selection = !text.is_empty();
-    let too_long = text.chars().count() > MAX_CHARS;
+    // A selection over the safety cap is never "no selection" (FR-015), even
+    // when the part we kept is blank.
+    let (raw, too_large) = match selection {
+        Some(Selection::Text(t)) => (t, false),
+        Some(Selection::TooLarge(t)) => (t, true),
+        None => (String::new(), false),
+    };
+    let text = raw.trim().to_string();
+    let from_selection = too_large || !text.is_empty();
+    let too_long = too_large || text.chars().count() > MAX_CHARS;
+    // Not for a cut selection: the rest of it is not shown, so a paste would lose it.
     let replace_allowed = matches!(p, Platform::MacOs | Platform::LinuxX11)
         && from_selection
+        && !too_large
         && source_app.as_ref().is_some_and(|a| !a.is_terminal);
     Ok(Captured { text, from_selection, source_app, replace_allowed, too_long })
 }
@@ -280,7 +343,7 @@ mod tests {
     struct FakeDesk {
         log: Log,
         app: Option<SourceApp>,
-        primary: Option<String>,
+        primary: Option<Selection>,
         trusted: bool,
     }
 
@@ -288,7 +351,7 @@ mod tests {
         fn frontmost(&self) -> Option<SourceApp> {
             self.app.clone()
         }
-        fn primary_selection(&self) -> Option<String> {
+        fn primary_selection(&self) -> Option<Selection> {
             self.log.lock().unwrap().push("primary".into());
             self.primary.clone()
         }
@@ -316,7 +379,7 @@ mod tests {
         let clip = FakeClip::new(&log, "original clipboard");
         Rig {
             keys: FakeKeys { log: log.clone(), clip: clip.clone(), selection: selection.map(String::from) },
-            desk: FakeDesk { log: log.clone(), app: app(source), primary: primary.map(String::from), trusted },
+            desk: FakeDesk { log: log.clone(), app: app(source), primary: primary.map(|p| Selection::Text(p.into())), trusted },
             clip,
             log,
         }
@@ -395,6 +458,90 @@ mod tests {
             assert_eq!(c.too_long, too_long);
             assert_eq!(c.text, text, "text is kept");
         }
+    }
+
+    #[test]
+    fn long_linux_selection_is_kept_whole_and_too_long() {
+        let text = "a".repeat(20000);
+        let r = rig(None, Some(&text), "gedit", true);
+        let c = run(&r, Platform::LinuxX11).unwrap();
+        assert!(c.from_selection && c.too_long);
+        assert_eq!(c.text.chars().count(), 20000);
+    }
+
+    #[test]
+    fn leading_whitespace_longer_than_the_old_cap_does_not_hide_the_text() {
+        let text = format!("{}hello", " ".repeat(16004));
+        let r = rig(None, Some(&text), "gedit", true);
+        let c = run(&r, Platform::LinuxWayland).unwrap();
+        assert_eq!(c.text, "hello");
+        assert!(c.from_selection && !c.too_long);
+    }
+
+    #[test]
+    fn too_large_selection_is_too_long_even_when_the_kept_part_is_blank() {
+        for p in [Platform::LinuxX11, Platform::LinuxWayland] {
+            let mut r = rig(None, None, "gedit", true);
+            r.desk.primary = Some(Selection::TooLarge(" ".repeat(100)));
+            let c = run(&r, p).unwrap();
+            assert!(c.from_selection && c.too_long, "{p:?}");
+            assert_eq!(c.text, "");
+            assert!(!c.replace_allowed, "the rest of the selection is not shown");
+        }
+    }
+
+    fn chunks(parts: &[&[u8]]) -> Vec<Vec<u8>> {
+        parts.iter().map(|p| p.to_vec()).collect()
+    }
+
+    #[test]
+    fn incr_chunks_are_joined_in_order() {
+        let got = assemble_incr(chunks(&[b"Hel", b"lo ", "wörld".as_bytes()]), 100);
+        assert_eq!(got, Selection::Text("Hello wörld".into()));
+        assert_eq!(assemble_incr(Vec::new(), 100), Selection::Text(String::new()));
+    }
+
+    #[test]
+    fn incr_zero_length_chunk_ends_the_transfer() {
+        let got = assemble_incr(chunks(&[b"ab", b"", b"never"]), 100);
+        assert_eq!(got, Selection::Text("ab".into()));
+    }
+
+    #[test]
+    fn incr_over_the_cap_is_too_large_and_cut_on_a_char_boundary() {
+        // "ọ" is 3 bytes; a cap of 10 bytes keeps 3 whole characters (9 bytes).
+        let o = "ọ".as_bytes();
+        let got = assemble_incr(chunks(&[o, o, o, o, o]), 10);
+        assert_eq!(got, Selection::TooLarge("ọọọ".into()));
+        // Exactly at the cap is still complete.
+        assert_eq!(assemble_incr(chunks(&[b"abcde", b"fghij"]), 10), Selection::Text("abcdefghij".into()));
+        assert_eq!(assemble_incr(chunks(&[b"abcde", b"fghijk"]), 10), Selection::TooLarge("abcdefghij".into()));
+    }
+
+    #[test]
+    fn incr_stops_reading_once_the_cap_is_passed() {
+        let mut pulled = 0;
+        let source = std::iter::from_fn(|| {
+            pulled += 1;
+            Some(vec![b'a'; 4])
+        });
+        assert!(matches!(assemble_incr(source, 10), Selection::TooLarge(_)));
+        assert_eq!(pulled, 3);
+    }
+
+    #[test]
+    fn incr_invalid_utf8_is_converted_lossily_without_panic() {
+        let got = assemble_incr(chunks(&[b"a\xffb", b"\xe1\xbb"]), 100);
+        assert_eq!(got, Selection::Text("a\u{fffd}b\u{fffd}".into()));
+        // Lossy growth never pushes a TooLarge text past the cap.
+        let Selection::TooLarge(s) = assemble_incr(chunks(&[&[0xff; 20]]), 10) else { panic!() };
+        assert!(s.len() <= 10);
+    }
+
+    #[test]
+    fn selection_from_bytes_marks_one_byte_over_the_cap() {
+        assert_eq!(selection_from_bytes(b"abc".to_vec(), 3), Selection::Text("abc".into()));
+        assert_eq!(selection_from_bytes(b"abcd".to_vec(), 3), Selection::TooLarge("abc".into()));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! compositor with ext-data-control or wlr-data-control v2; elsewhere (for
 //! example GNOME) the read fails and the panel opens with an empty box.
 
-use super::{Desktop, MAX_CHARS};
+use super::{selection_from_bytes, Desktop, Selection, MAX_SELECTION_BYTES};
 use crate::types::{AppError, SourceApp};
 use std::io::Read;
 use wl_clipboard_rs::paste::{get_contents, ClipboardType, MimeType, Seat};
@@ -17,12 +17,12 @@ impl Desktop for WaylandDesktop {
         None
     }
 
-    fn primary_selection(&self) -> Option<String> {
+    fn primary_selection(&self) -> Option<Selection> {
         let (reader, _mime) = get_contents(ClipboardType::Primary, Seat::Unspecified, MimeType::Text).ok()?;
-        // A character is at most 4 bytes: enough to tell "over the limit" apart.
+        // One byte past the cap tells "exactly the cap" apart from "bigger".
         let mut bytes = Vec::new();
-        reader.take(4 * (MAX_CHARS as u64 + 1)).read_to_end(&mut bytes).ok()?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
+        reader.take(MAX_SELECTION_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+        Some(selection_from_bytes(bytes, MAX_SELECTION_BYTES))
     }
 
     fn accessibility_trusted(&self) -> bool {

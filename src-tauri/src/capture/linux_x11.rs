@@ -3,18 +3,23 @@
 //! Each call opens its own short-lived connection; nothing is kept between
 //! calls, so the type is a plain unit struct and trivially `Send + Sync`.
 
-use super::{terminals::is_terminal, Desktop, MAX_CHARS};
+use super::{
+    assemble_incr, selection_from_bytes, terminals::is_terminal, Desktop, Selection, MAX_SELECTION_BYTES,
+};
 use crate::types::{AppError, SourceApp};
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ClientMessageEvent, ConnectionExt, CreateWindowAux, EventMask, Window, WindowClass,
+    Atom, AtomEnum, ClientMessageEvent, ConnectionExt, CreateWindowAux, EventMask, Property, Window,
+    WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
-const SELECTION_WAIT: Duration = Duration::from_millis(300);
+/// Overall time for reading PRIMARY, INCR transfer included.
+const SELECTION_TIMEOUT: Duration = Duration::from_secs(2);
 const FOCUS_WAIT: Duration = Duration::from_millis(1000);
 
 pub struct X11Desktop;
@@ -61,16 +66,13 @@ impl Desktop for X11Desktop {
         })
     }
 
-    /// shortcut: a selection too big for one property transfer (INCR, over a
-    /// few hundred KB) reads as no selection; upgrade if that ever matters.
-    fn primary_selection(&self) -> Option<String> {
+    fn primary_selection(&self) -> Option<Selection> {
         let (conn, screen) = RustConnection::connect(None).ok()?;
         let root = conn.setup().roots[screen].root;
         let win = conn.generate_id().ok()?;
-        conn.create_window(0, win, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())
-            .ok()?
-            .check()
-            .ok()?;
+        // PropertyChange: INCR chunks announce themselves as property changes.
+        let aux = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        conn.create_window(0, win, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &aux).ok()?.check().ok()?;
         let out = read_primary(&conn, win);
         let _ = conn.destroy_window(win);
         let _ = conn.flush();
@@ -110,34 +112,85 @@ impl Desktop for X11Desktop {
     }
 }
 
-/// Asks the PRIMARY owner for UTF8_STRING (then STRING) and reads the answer.
-fn read_primary(conn: &RustConnection, win: Window) -> Option<String> {
+/// Waits until `f` accepts an event, or the deadline passes.
+fn wait_for<T>(conn: &RustConnection, deadline: Instant, mut f: impl FnMut(&Event) -> Option<T>) -> Option<T> {
+    loop {
+        match conn.poll_for_event().ok()? {
+            Some(ev) => {
+                if let Some(t) = f(&ev) {
+                    return Some(t);
+                }
+            }
+            None if Instant::now() >= deadline => return None,
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+/// Reads a whole property with `GetProperty` in a loop (no fixed length), then
+/// deletes it. Stops after more than `MAX_SELECTION_BYTES` bytes. Returns the
+/// property type and its bytes.
+fn read_property(conn: &RustConnection, win: Window, property: Atom) -> Option<(Atom, Vec<u8>)> {
+    const CHUNK_LONGS: u32 = 64 * 1024; // 256 KB per round trip
+    let mut bytes = Vec::new();
+    let mut offset = 0u32; // in 4-byte units
+    let kind = loop {
+        let r = conn.get_property(false, win, property, AtomEnum::ANY, offset, CHUNK_LONGS).ok()?.reply().ok()?;
+        bytes.extend_from_slice(&r.value);
+        offset += (r.value.len() / 4) as u32;
+        if r.bytes_after == 0 || bytes.len() > MAX_SELECTION_BYTES {
+            break r.type_;
+        }
+    };
+    // Deleting the property is also what asks an INCR owner for the next chunk.
+    conn.delete_property(win, property).ok()?;
+    conn.flush().ok()?;
+    Some((kind, bytes))
+}
+
+/// Asks the PRIMARY owner for UTF8_STRING (then STRING) and reads the answer,
+/// including an INCR transfer, within `SELECTION_TIMEOUT` overall.
+fn read_primary(conn: &RustConnection, win: Window) -> Option<Selection> {
+    let deadline = Instant::now() + SELECTION_TIMEOUT;
     let property = atom(conn, "TYPOSUCKER_SELECTION")?;
     let utf8 = atom(conn, "UTF8_STRING")?;
+    let incr = atom(conn, "INCR")?;
     for target in [utf8, AtomEnum::STRING.into()] {
         conn.convert_selection(win, AtomEnum::PRIMARY.into(), target, property, CURRENT_TIME).ok()?;
         conn.flush().ok()?;
-        let start = Instant::now();
-        let notify = loop {
-            match conn.poll_for_event().ok()? {
-                Some(Event::SelectionNotify(ev)) => break Some(ev),
-                Some(_) => {}
-                None if start.elapsed() >= SELECTION_WAIT => break None,
-                None => std::thread::sleep(Duration::from_millis(5)),
-            }
-        };
-        // No answer means no owner: no point asking again.
-        let notify = notify?;
+        let notify = wait_for(conn, deadline, |e| match e {
+            Event::SelectionNotify(ev) => Some(*ev),
+            _ => None,
+        })?;
         if notify.property == NONE {
             continue; // owner cannot convert to this target; try the next
         }
-        // A character is at most 4 bytes: enough to tell "over the limit" apart.
-        let longs = (4 * (MAX_CHARS as u32 + 1)).div_ceil(4);
-        let reply = conn.get_property(true, win, property, AtomEnum::ANY, 0, longs).ok()?.reply().ok()?;
-        if reply.format != 8 {
-            return None; // INCR or something unexpected
+        let (kind, bytes) = read_property(conn, win, property)?;
+        if kind != incr {
+            return Some(selection_from_bytes(bytes, MAX_SELECTION_BYTES));
         }
-        return Some(String::from_utf8_lossy(&reply.value).into_owned());
+
+        // INCR: the owner sends the data as a series of property changes,
+        // ending with an empty one. A transfer that breaks off is no
+        // selection, never a shorter text that looks complete.
+        let broken = Cell::new(false);
+        let chunks = std::iter::from_fn(|| {
+            let chunk = wait_for(conn, deadline, |e| match e {
+                Event::PropertyNotify(ev)
+                    if ev.window == win && ev.atom == property && ev.state == Property::NEW_VALUE =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+            .and_then(|_| read_property(conn, win, property));
+            if chunk.is_none() {
+                broken.set(true);
+            }
+            chunk.map(|(_, bytes)| bytes)
+        });
+        let selection = assemble_incr(chunks, MAX_SELECTION_BYTES);
+        return if broken.get() { None } else { Some(selection) };
     }
     None
 }

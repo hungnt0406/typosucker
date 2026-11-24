@@ -109,7 +109,7 @@ impl Desktop for MacDesktop {
     }
 
     /// macOS reads the selection through Cmd+C, never PRIMARY.
-    fn primary_selection(&self) -> Option<String> {
+    fn primary_selection(&self) -> Option<super::Selection> {
         None
     }
 
