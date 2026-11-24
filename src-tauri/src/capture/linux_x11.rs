@@ -18,7 +18,9 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
-/// Overall time for reading PRIMARY, INCR transfer included.
+/// Overall time for reading PRIMARY, INCR transfer included. It covers every
+/// step the selection owner can delay. A single blocking X-server reply is not
+/// time-limited (see `read_primary`).
 const SELECTION_TIMEOUT: Duration = Duration::from_secs(2);
 const FOCUS_WAIT: Duration = Duration::from_millis(1000);
 
@@ -162,8 +164,17 @@ impl SelectionPort for X11Port<'_> {
 }
 
 /// Asks the PRIMARY owner for UTF8_STRING (then STRING) and reads the answer,
-/// including an INCR transfer, within `SELECTION_TIMEOUT` overall (see
-/// `fetch_selection` for what the deadline does and does not bound).
+/// including an INCR transfer, within `SELECTION_TIMEOUT` overall.
+///
+/// The deadline is checked on every step the selection owner can delay: the
+/// wait for its answer, the wait for each INCR chunk, each page of a property
+/// and the number of steps (see `fetch_selection`). It is not enforced inside
+/// one blocking X-server reply (`InternAtom`, `GetProperty`, `DeleteProperty`):
+/// `x11rb`'s `RustConnection` has no read timeout or non-blocking reply poll,
+/// and those replies come from the X server, not from the selection owner, so
+/// only a hung X server (which already freezes the desktop) can stall them.
+/// The owner approved this limit; the reasoning and the rejected alternatives
+/// are in `docs/superpowers/need-review/2026-11-24-x11-blocking-replies.md`.
 fn read_primary(conn: &RustConnection, win: Window) -> Option<Selection> {
     let deadline = Instant::now() + SELECTION_TIMEOUT;
     let port = X11Port {
