@@ -646,7 +646,12 @@ SC-004.
 Agent runs have no macOS Accessibility permission and cannot press keys in
 other apps. These checks are done by the owner by hand after the final
 review (owner-approved, `docs/superpowers/need-review/2026-11-23-linux-capture-limits.md`).
-No task blocks on them; each task notes them as "not run, owner check".
+Owner instruction: when a check needs macOS Accessibility permission, the
+task blocks with a reason starting `needs accessibility: ` that names the
+full path of the app or binary needing it and the check. The PM pings the
+owner, who grants it; the task is unblocked and the check is run for real.
+Checks that cannot be run by an agent even with the permission (visual
+ones, Linux) stay owner checks, noted as "not run, owner check".
 
 1. Tray icon and menu (Check text, History, Settings, Quit) appear; no Dock
    icon.
