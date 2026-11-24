@@ -1,0 +1,8 @@
+# AppError wire shape and message fields
+
+- **Decision** — `AppError` serializes as a flat object `{ kind, message, ...extra }` (extra: `url` for Unreachable, `model` for NotFound, `status` for RateLimited and Server). `NotFound`, `RateLimited` and `Server` carry a `message` field in Rust (`NotFound { model, message }`, `RateLimited { status, message }`, `Server { status, message }`). `Keyring`, `History`, `Hotkey` and `Other` are tuple variants holding a `String`. `kind` is the PascalCase variant name. `AppError` implements `Serialize`, `Display` and `Error` by hand; it has no `Deserialize`. `src/types.ts` mirrors it as `AppError { kind, message, url?, model?, status? }`.
+- **Context** — The plan lists `NotFound { model }` and `RateLimited { status }` but also needs the server message in `message` (Task 2 test 5) and the text "Error {status}: {message}" (Task 7). It also writes `AppError::Other("choose one or two languages")`, a tuple form, and says errors serialize as `{ kind, message }`.
+- **Options considered** — (a) Keep the variants exactly as listed and drop the server message. (b) Internally tagged `serde` derive, which cannot serialize tuple variants holding a string. (c) Hand-written flat `Serialize` with a message field on the three server-error variants.
+- **Reasoning** — (a) contradicts Task 2 and Task 7. (b) contradicts the `Other("...")` form. (c) satisfies every use in the plan with one small custom impl. The UI only reads errors, so `Deserialize` is not needed.
+- **Impact** — Later tasks construct `NotFound`, `RateLimited` and `Server` with a `message`. No other task's interface changes.
+- **Next steps** — Task 2 builds these variants from the HTTP response; Task 7 reads `kind`, `message`, `status` and `model` in `errors.ts`.
