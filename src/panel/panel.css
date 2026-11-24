@@ -21,7 +21,7 @@ body { margin: 0; padding: 14px; }
 #input { box-sizing: border-box; width: 100%; padding: 8px; font: inherit; resize: vertical; }
 .buttons { margin: 8px 0; }
 button { font: inherit; cursor: pointer; }
-#loading { display: flex; gap: 8px; align-items: center; margin: 8px 0; color: var(--muted); }
+#loading:not([hidden]) { display: flex; gap: 8px; align-items: center; margin: 8px 0; color: var(--muted); }
 #error, #notice { margin: 8px 0; color: var(--wrong); }
 #notice:empty, #error:empty { display: none; }
 

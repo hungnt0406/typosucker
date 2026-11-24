@@ -1,4 +1,6 @@
+/// <reference types="vite/client" />
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import panelCss from "../../src/panel/panel.css?raw";
 import type { AppError, Captured, CheckResult, SettingsView } from "../../src/types";
 
 vi.mock("../../src/ipc", () => ({
@@ -90,6 +92,7 @@ const input = (root: HTMLElement) => $<HTMLTextAreaElement>(root, "#input");
 
 beforeEach(() => {
   vi.resetAllMocks();
+  document.head.replaceChildren();
   vi.mocked(ipc.getSettings).mockResolvedValue(settings);
   vi.mocked(ipc.currentCapture).mockResolvedValue(null);
   vi.mocked(ipc.checkText).mockResolvedValue(result);
@@ -311,11 +314,85 @@ describe("checking", () => {
     expect($(root, "#error").textContent).toBe("");
   });
 
+  describe("while Settings is still loading", () => {
+    let settingsReady!: () => void;
+    beforeEach(() => {
+      vi.mocked(ipc.getSettings).mockReturnValue(new Promise((r) => (settingsReady = () => r(settings))));
+    });
+
+    it("Cancel sends nothing to the endpoint", async () => {
+      const root = await mount();
+      await open(root);
+      $(root, "#cancel").click();
+      settingsReady();
+      await flush();
+      expect(ipc.cancelCheck).toHaveBeenCalledTimes(1);
+      expect(ipc.checkText).not.toHaveBeenCalled();
+      expect($(root, "#loading").hidden).toBe(true);
+    });
+
+    it("reopening with an empty capture sends nothing", async () => {
+      const root = await mount();
+      await open(root);
+      await open(root, captured({ text: "", from_selection: false, replace_allowed: false }));
+      settingsReady();
+      await flush();
+      expect(ipc.checkText).not.toHaveBeenCalled();
+    });
+
+    it("reopening with a too-long capture sends nothing", async () => {
+      const root = await mount();
+      await open(root);
+      await open(root, captured({ text: "a".repeat(4001), too_long: true }));
+      settingsReady();
+      await flush();
+      expect(ipc.checkText).not.toHaveBeenCalled();
+    });
+
+    it("reopening with new text sends only the new text", async () => {
+      const root = await mount();
+      await open(root);
+      await open(root, captured({ text: "Me likes it" }));
+      settingsReady();
+      await flush();
+      expect(ipc.checkText).toHaveBeenCalledTimes(1);
+      expect(ipc.checkText).toHaveBeenCalledWith("Me likes it");
+    });
+  });
+
   it("Esc hides the panel", async () => {
     const root = await mount();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(ipc.hidePanel).toHaveBeenCalledTimes(1);
     expect(root.isConnected).toBe(true);
+  });
+});
+
+describe("stylesheet", () => {
+  // The .hidden property alone is not enough: an author `display` rule can override [hidden].
+  const visible = (el: HTMLElement) => getComputedStyle(el).display !== "none";
+
+  it("hides #loading, with Cancel, whenever no request runs", async () => {
+    document.head.replaceChildren(Object.assign(document.createElement("style"), { textContent: panelCss }));
+    let finish!: (r: CheckResult) => void;
+    vi.mocked(ipc.checkText).mockReturnValue(new Promise((r) => (finish = r)));
+    const root = await mount();
+    expect(visible($(root, "#loading"))).toBe(false); // no selection, nothing running
+    await open(root);
+    expect(visible($(root, "#loading"))).toBe(true);
+    expect(visible($(root, "#cancel"))).toBe(true);
+    finish(result);
+    await flush();
+    expect(visible($(root, "#loading"))).toBe(false); // success
+    vi.mocked(ipc.checkText).mockRejectedValue({ kind: "Timeout", message: "m" });
+    $(root, "#check").click();
+    await flush();
+    expect(visible($(root, "#loading"))).toBe(false); // error
+    vi.mocked(ipc.checkText).mockReturnValue(new Promise(() => {}));
+    $(root, "#check").click();
+    await flush();
+    $(root, "#cancel").click();
+    expect(visible($(root, "#loading"))).toBe(false); // Cancel
   });
 });
 

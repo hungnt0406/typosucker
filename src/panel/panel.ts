@@ -72,6 +72,7 @@ export async function initPanel(root: HTMLElement): Promise<void> {
     try {
       const settings = await getSettings();
       ctx = { baseUrl: settings.base_url, model: settings.model };
+      if (mine !== latest) return; // cancelled or replaced while Settings loaded: send nothing
       const answer = await checkText(text);
       if (mine !== latest) return;
       renderResult(result, answer, {
