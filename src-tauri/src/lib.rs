@@ -45,6 +45,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(PanelState::default())
         .manage(HotkeyState::default())
         .on_window_event(|window, event| match event {
@@ -72,6 +73,8 @@ pub fn run() {
             commands::current_capture,
             commands::open_accessibility_settings,
             commands::hide_panel,
+            commands::copy_text,
+            commands::replace_text,
             commands::history_list,
             commands::history_get,
             commands::history_delete,

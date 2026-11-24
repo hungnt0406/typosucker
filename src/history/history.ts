@@ -1,5 +1,5 @@
 import "./history.css";
-import { historyClear, historyDelete, historyGet, historyList } from "../ipc";
+import { copyText, historyClear, historyDelete, historyGet, historyList } from "../ipc";
 import { renderResult } from "../panel/render";
 import type { AppError, HistorySummary } from "../types";
 
@@ -92,11 +92,15 @@ export async function initHistory(root: HTMLElement): Promise<void> {
         if (!entry) return refresh(); // gone since the list was drawn
         openId = id;
         const result = document.createElement("div");
-        // Copy is wired in Task 8 (the History window passes `onCopy` then).
         renderResult(result, entry.result, {
           allowReplace: false,
           original: entry.original,
           languages: entry.explanation_languages,
+          onCopy: (text) =>
+            copyText(text).catch((e) => {
+              error.textContent = errorText(e); // keeps the list: only the copy failed
+              throw e;
+            }),
         });
         detail.replaceChildren(result);
       }

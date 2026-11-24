@@ -291,8 +291,8 @@ impl Keys for EnigoKeys {
     }
 }
 
-/// Linux has no real `Clipboard` yet: `capture` never touches it there, and
-/// the X11 CLIPBOARD owner needed by Replace arrives with Task 8.
+/// `capture` never touches the clipboard on Linux (it reads PRIMARY), so it
+/// gets this stub. Replace uses `replace::PluginClipboard` there.
 #[cfg(target_os = "linux")]
 pub struct NoClipboard;
 

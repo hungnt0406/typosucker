@@ -27,6 +27,8 @@ export function errorMessage(err: AppError, ctx: { baseUrl: string; model: strin
       return view("Text is too long (max 4000 characters)");
     case "Accessibility":
       return view("Typosucker needs the Accessibility permission to read your selection.");
+    case "PasteFailed":
+      return view("Could not paste; the text is on your clipboard");
     case "NotConfigured":
       return view("Set the AI endpoint to start checking.", false, true);
     default:

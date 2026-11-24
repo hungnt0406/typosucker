@@ -4,9 +4,11 @@ use crate::ai_client;
 use crate::capture::MAX_CHARS;
 use crate::history::{HistoryEntry, HistoryState, HistorySummary};
 use crate::settings::{Settings, SettingsStore, SettingsView};
-use crate::hotkey::{register_hotkey, PanelState};
+use crate::hotkey::{register_hotkey, run_exclusive, PanelState, TauriUi, Ui, CHECK_IN_FLIGHT};
+use crate::replace::{replace, PanelUi, PASTE_WAIT};
 use crate::types::{AppError, Captured, CheckResult};
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 
 #[tauri::command]
 pub fn get_settings(store: State<'_, SettingsStore>) -> SettingsView {
@@ -158,6 +160,44 @@ pub fn hide_panel(app: AppHandle) {
     if let Some(w) = app.get_webview_window("panel") {
         let _ = w.hide();
     }
+}
+
+// Copy and Replace (Task 8).
+
+/// Puts a version on the clipboard (FR-030).
+#[tauri::command]
+pub fn copy_text(app: AppHandle, text: String) -> Result<(), AppError> {
+    app.clipboard().write_text(text).map_err(|e| AppError::Other(format!("cannot write the clipboard: {e}")))
+}
+
+impl PanelUi for TauriUi<'_> {
+    fn hide_panel(&self) {
+        if let Some(w) = self.0.get_webview_window("panel") {
+            let _ = w.hide();
+        }
+    }
+}
+
+/// Replaces the selection the panel was opened with (FR-032). If the source
+/// app cannot be focused the text stays on the clipboard, and the panel comes
+/// back with a notice. It runs off the main thread: it waits and sends keys.
+#[tauri::command(async)]
+pub fn replace_text(app: AppHandle, panel: State<'_, PanelState>, text: String) -> Result<(), AppError> {
+    let cap = panel.captured.lock().unwrap().clone().ok_or_else(|| AppError::Other("replace not allowed".into()))?;
+    let ui = TauriUi(&app);
+    let result = run_exclusive(&CHECK_IN_FLIGHT, || {
+        #[cfg(target_os = "macos")]
+        let (clip, desk) = (crate::capture::MacClipboard, crate::capture::MacDesktop);
+        #[cfg(target_os = "linux")]
+        let (clip, desk) = (crate::replace::PluginClipboard(app.clone()), crate::capture::X11Desktop);
+        replace(&text, &cap, &clip, &crate::capture::EnigoKeys, &desk, &ui, PASTE_WAIT)
+    })
+    .unwrap_or_else(|| Err(AppError::Other("another check or replace is still running".into())));
+    if let Err(e @ AppError::PasteFailed) = &result {
+        ui.show_panel();
+        ui.emit_notice(e);
+    }
+    result
 }
 
 #[cfg(test)]

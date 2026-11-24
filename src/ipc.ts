@@ -39,3 +39,8 @@ export const hidePanel = () => call<void>("hide_panel");
 export const checkText = (text: string) => call<CheckResult>("check_text", { text });
 export const cancelCheck = () => call<void>("cancel_check");
 export const openSettings = () => call<void>("open_settings");
+
+// Copy and Replace. `replaceText` closes the panel and pastes into the source app;
+// it rejects with an AppError (`PasteFailed` leaves the text on the clipboard).
+export const copyText = (text: string) => call<void>("copy_text", { text });
+export const replaceText = (text: string) => call<void>("replace_text", { text });

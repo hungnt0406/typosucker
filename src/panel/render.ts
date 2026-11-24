@@ -8,9 +8,13 @@ export interface RenderOptions {
   original: string;
   /** Explanation languages in display order. Default: the order in each answer. */
   languages?: string[];
-  onCopy?: (text: string) => void;
+  /** Rejects when the copy failed; the caller shows why, the button then does not say "Copied". */
+  onCopy?: (text: string) => void | Promise<void>;
   onReplace?: (text: string) => void;
 }
+
+/** FR-030: how long a Copy button says "Copied". */
+const COPIED_MS = 2000;
 
 const STYLE_LABELS = { casual: "Casual", elegant: "Elegant", fun: "Fun", professional: "Professional" } as const;
 
@@ -25,6 +29,22 @@ function el(tag: string, text = "", className = ""): HTMLElement {
 function button(label: string, className: string, onClick?: () => void): HTMLElement {
   const b = el("button", label, className);
   b.addEventListener("click", () => onClick?.());
+  return b;
+}
+
+/** A Copy button that reads "Copied" for 2 s once `copy` has worked. */
+function copyButton(copy: () => void | Promise<void>): HTMLElement {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const b = button("Copy", "copy", async () => {
+    try {
+      await copy();
+    } catch {
+      return; // the caller reports the failure
+    }
+    b.textContent = "Copied";
+    clearTimeout(timer);
+    timer = setTimeout(() => (b.textContent = "Copy"), COPIED_MS);
+  });
   return b;
 }
 
@@ -52,7 +72,7 @@ export function renderResult(container: HTMLElement, result: CheckResult, opts: 
   const version = (label: string, text: string) => {
     const row = el("div", "", "version");
     row.append(el("strong", label), " ", el("span", text, "version-text"), " ");
-    row.append(button("Copy", "copy", () => opts.onCopy?.(text)));
+    row.append(copyButton(() => opts.onCopy?.(text)));
     if (opts.allowReplace) row.append(button("Replace", "replace", () => opts.onReplace?.(text)));
     return row;
   };

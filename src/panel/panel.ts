@@ -2,6 +2,7 @@ import "./panel.css";
 import {
   cancelCheck,
   checkText,
+  copyText,
   currentCapture,
   getSettings,
   hidePanel,
@@ -9,6 +10,7 @@ import {
   onPanelOpen,
   openAccessibilitySettings,
   openSettings,
+  replaceText,
 } from "../ipc";
 import { errorMessage } from "../shared/errors";
 import type { AppError, Captured } from "../types";
@@ -63,6 +65,9 @@ export async function initPanel(root: HTMLElement): Promise<void> {
     }
   };
 
+  /** A Copy or Replace error goes in the notice. */
+  const report = (e: unknown) => showError(notice, asAppError(e), { baseUrl: "", model: "" });
+
   const run = async (text: string) => {
     const mine = ++latest;
     error.replaceChildren();
@@ -79,7 +84,12 @@ export async function initPanel(root: HTMLElement): Promise<void> {
         allowReplace: captured?.replace_allowed ?? false,
         original: text,
         languages: settings.explanation_languages,
-        // onCopy and onReplace are wired in Task 8.
+        onCopy: (version) =>
+          copyText(version).catch((e) => {
+            report(e);
+            throw e; // so the button does not say "Copied"
+          }),
+        onReplace: (version) => void replaceText(version).catch(report),
       });
     } catch (e) {
       if (mine !== latest) return;

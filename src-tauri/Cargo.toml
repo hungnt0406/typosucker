@@ -23,6 +23,7 @@ keyring = "4"
 rusqlite = { version = "0.43", features = ["bundled"] }
 enigo = "0.6"
 tauri-plugin-global-shortcut = "2"
+tauri-plugin-clipboard-manager = "2"
 
 [dev-dependencies]
 tempfile = "3.27.0"

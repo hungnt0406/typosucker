@@ -149,7 +149,7 @@ pub fn centered(mon_pos: (i32, i32), mon_size: (u32, u32), win: (u32, u32)) -> (
     (mon_pos.0 + offset(mon_size.0, win.0), mon_pos.1 + offset(mon_size.1, win.1))
 }
 
-struct TauriUi<'a>(&'a AppHandle);
+pub(crate) struct TauriUi<'a>(pub &'a AppHandle);
 
 impl Ui for TauriUi<'_> {
     fn store_capture(&self, c: &Captured) {
@@ -186,13 +186,14 @@ impl Ui for TauriUi<'_> {
     }
 }
 
-/// True while a check is capturing or opening the panel.
-static CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// True while a check is capturing or opening the panel, or a Replace is
+/// pasting: all of them use the clipboard.
+pub(crate) static CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Runs `f` unless another `run_exclusive` on `gate` is still running; then
 /// it returns `None` and does nothing. Two captures at once would read each
 /// other's clipboard restore as the selection.
-fn run_exclusive<T>(gate: &AtomicBool, f: impl FnOnce() -> T) -> Option<T> {
+pub(crate) fn run_exclusive<T>(gate: &AtomicBool, f: impl FnOnce() -> T) -> Option<T> {
     if gate.swap(true, Ordering::AcqRel) {
         return None;
     }
