@@ -74,8 +74,11 @@ kept in memory until you quit.
 
 1. Start Typosucker. A tray icon appears (no Dock icon on macOS).
 2. Press the hotkey. With no endpoint set, Settings opens with the note "Set the
-   AI endpoint to start checking." Fill it in (see below) and press Test
-   connection.
+   AI endpoint to start checking." Fill it in (see below), press Test
+   connection to try it, then press **Save**. Test connection does not save
+   anything; until you press Save, the hotkey keeps opening Settings. After
+   Save, close Settings, select some text in any app and press the hotkey. (With
+   nothing selected, the panel opens with an empty box you can type in.)
 3. **macOS Accessibility permission.** To read your selection, Typosucker sends
    `Cmd+C` to the app you are in; to Replace, it sends `Cmd+V`. macOS only allows
    that after you grant it: System Settings → Privacy & Security → Accessibility
@@ -92,6 +95,9 @@ In Settings:
 | Base URL | `http://localhost:8317/v1` |
 | API key | one of the `api-keys` in CLIProxyAPI's `config.yaml` |
 | Model | a model name or alias CLIProxyAPI exposes |
+
+Press **Test connection** to check the three fields, then press **Save**. Only
+Save keeps them.
 
 The same three fields work for other OpenAI-compatible services: OpenAI
 (`https://api.openai.com/v1`), OpenRouter (`https://openrouter.ai/api/v1`) and
