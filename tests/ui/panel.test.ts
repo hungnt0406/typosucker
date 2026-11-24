@@ -1,0 +1,485 @@
+/// <reference types="vite/client" />
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import panelCss from "../../src/panel/panel.css?raw";
+import type { AppError, Captured, CheckResult, SettingsView } from "../../src/types";
+
+vi.mock("../../src/ipc", () => ({
+  getSettings: vi.fn(),
+  checkText: vi.fn(),
+  cancelCheck: vi.fn(),
+  currentCapture: vi.fn(),
+  hidePanel: vi.fn(),
+  openSettings: vi.fn(),
+  openAccessibilitySettings: vi.fn(),
+  onPanelOpen: vi.fn(),
+  onPanelNotice: vi.fn(),
+}));
+
+import * as ipc from "../../src/ipc";
+import { initPanel } from "../../src/panel/panel";
+import { renderResult } from "../../src/panel/render";
+
+const settings: SettingsView = {
+  base_url: "http://localhost:8317/v1",
+  model: "gpt-x",
+  explanation_languages: ["Vietnamese", "English"],
+  hotkey: "Alt+Command+G",
+  save_history: true,
+  has_key: true,
+};
+
+const TEXT = "She go to school yesterday";
+
+const result: CheckResult = {
+  detected_language: "English",
+  mistakes: [
+    {
+      start: 4,
+      end: 6,
+      wrong: "go",
+      fix: "went",
+      category: "verb tense",
+      // BTreeMap order on the wire: English before Vietnamese.
+      explanations: { English: "Past tense needed.", Vietnamese: "Cần thì quá khứ." },
+      located: true,
+    },
+  ],
+  corrected: "She went to school yesterday",
+  styles: {
+    casual: "Yesterday she went to school",
+    elegant: "She attended school yesterday",
+    fun: "She zoomed off to school yesterday",
+    professional: "She attended school the previous day",
+  },
+  suggestions: [
+    {
+      title: "Use 'attend'",
+      example: "She attends class",
+      explanations: { English: "More formal.", Vietnamese: "Trang trọng hơn." },
+    },
+  ],
+};
+
+const captured = (over: Partial<Captured> = {}): Captured => ({
+  text: TEXT,
+  from_selection: true,
+  source_app: { id: "com.apple.TextEdit", name: "TextEdit", is_terminal: false },
+  replace_allowed: true,
+  too_long: false,
+  ...over,
+});
+
+let emitOpen: (c: Captured) => void;
+let emitNotice: (e: AppError) => void;
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+async function mount(): Promise<HTMLElement> {
+  const root = document.createElement("div");
+  document.body.replaceChildren(root);
+  await initPanel(root);
+  return root;
+}
+
+async function open(root: HTMLElement, c: Captured = captured()) {
+  emitOpen(c);
+  await flush();
+  return root;
+}
+
+const $ = <T extends HTMLElement = HTMLElement>(root: ParentNode, sel: string) => root.querySelector<T>(sel)!;
+const input = (root: HTMLElement) => $<HTMLTextAreaElement>(root, "#input");
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  document.head.replaceChildren();
+  vi.mocked(ipc.getSettings).mockResolvedValue(settings);
+  vi.mocked(ipc.currentCapture).mockResolvedValue(null);
+  vi.mocked(ipc.checkText).mockResolvedValue(result);
+  vi.mocked(ipc.cancelCheck).mockResolvedValue(undefined);
+  vi.mocked(ipc.hidePanel).mockResolvedValue(undefined);
+  vi.mocked(ipc.onPanelOpen).mockImplementation(async (cb) => {
+    emitOpen = cb;
+    return () => {};
+  });
+  vi.mocked(ipc.onPanelNotice).mockImplementation(async (cb) => {
+    emitNotice = cb;
+    return () => {};
+  });
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+describe("opening", () => {
+  it("fills the input, checks once and shows loading with Cancel", async () => {
+    let finish!: (r: CheckResult) => void;
+    vi.mocked(ipc.checkText).mockReturnValue(new Promise((r) => (finish = r)));
+    const root = await mount();
+    await open(root);
+    expect(input(root).value).toBe(TEXT);
+    expect(ipc.checkText).toHaveBeenCalledTimes(1);
+    expect(ipc.checkText).toHaveBeenCalledWith(TEXT);
+    expect($(root, "#loading").hidden).toBe(false);
+    expect($(root, "#cancel")).toBeTruthy();
+    finish(result);
+    await flush();
+    expect($(root, "#loading").hidden).toBe(true);
+  });
+
+  it("opens with an empty, focused input and sends nothing when there is no text", async () => {
+    const root = await mount();
+    await open(root, captured({ text: "", from_selection: false, replace_allowed: false }));
+    expect(input(root).value).toBe("");
+    expect(document.activeElement).toBe(input(root));
+    expect(ipc.checkText).not.toHaveBeenCalled();
+  });
+
+  it("opens from current_capture when the open event was missed", async () => {
+    vi.mocked(ipc.currentCapture).mockResolvedValue(captured());
+    const root = await mount();
+    await flush();
+    expect(input(root).value).toBe(TEXT);
+    expect(ipc.checkText).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not check twice when both the event and current_capture deliver the capture", async () => {
+    let release!: (c: Captured | null) => void;
+    vi.mocked(ipc.currentCapture).mockReturnValue(new Promise((r) => (release = r)));
+    const root = document.createElement("div");
+    document.body.replaceChildren(root);
+    const started = initPanel(root);
+    await flush();
+    emitOpen(captured());
+    release(captured());
+    await started;
+    await flush();
+    expect(ipc.checkText).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the message and sends nothing for a too-long capture", async () => {
+    const root = await mount();
+    await open(root, captured({ text: "a".repeat(4001), too_long: true }));
+    expect($(root, "#error").textContent).toContain("Text is too long (max 4000 characters)");
+    expect(ipc.checkText).not.toHaveBeenCalled();
+    expect(input(root).value).toHaveLength(4001);
+  });
+
+  it("shows a notice from the backend, with a button for Accessibility", async () => {
+    const root = await mount();
+    await open(root, captured({ text: "", from_selection: false, replace_allowed: false }));
+    emitNotice({ kind: "Accessibility", message: "m" });
+    await flush();
+    expect($(root, "#notice").textContent).toContain(
+      "Typosucker needs the Accessibility permission to read your selection.",
+    );
+    $(root, "#notice button.open-accessibility").click();
+    expect(ipc.openAccessibilitySettings).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("checking", () => {
+  it("checks the edited text on the Check button, Cmd+Enter and Ctrl+Enter", async () => {
+    const root = await mount();
+    await open(root, captured({ text: "", from_selection: false, replace_allowed: false }));
+    input(root).value = "  She go home  ";
+    $(root, "#check").click();
+    await flush();
+    expect(ipc.checkText).toHaveBeenLastCalledWith("She go home");
+
+    input(root).value = "Me likes it";
+    input(root).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+    await flush();
+    expect(ipc.checkText).toHaveBeenLastCalledWith("Me likes it");
+
+    input(root).value = "Him go";
+    input(root).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    await flush();
+    expect(ipc.checkText).toHaveBeenLastCalledWith("Him go");
+    expect(ipc.checkText).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not check an empty box and a plain Enter does not check", async () => {
+    const root = await mount();
+    await open(root, captured({ text: "", from_selection: false, replace_allowed: false }));
+    $(root, "#check").click();
+    input(root).value = "text";
+    input(root).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await flush();
+    expect(ipc.checkText).not.toHaveBeenCalled();
+  });
+
+  it("shows the sections in order, with one explanation block per language in settings order", async () => {
+    const root = await mount();
+    await open(root);
+    const out = $(root, "#result");
+    expect([...out.children].map((c) => c.className.split(" ")[0])).toEqual([
+      "detected-language",
+      "original-text",
+      "mistakes",
+      "corrected",
+      "styles",
+      "suggestions",
+    ]);
+    expect($(out, ".detected-language").textContent).toContain("English");
+
+    const item = $(out, ".mistakes li");
+    expect(item.textContent).toContain("go → went");
+    expect(item.textContent).toContain("verb tense");
+    const blocks = [...item.querySelectorAll(".explanation")];
+    expect(blocks.map((b) => $(b as HTMLElement, "strong").textContent)).toEqual(["Vietnamese", "English"]);
+    expect(blocks.map((b) => b.textContent)).toEqual([
+      expect.stringContaining("Cần thì quá khứ."),
+      expect.stringContaining("Past tense needed."),
+    ]);
+
+    expect($(out, ".corrected").textContent).toContain("She went to school yesterday");
+    const styles = [...out.querySelectorAll(".styles .version")];
+    expect(styles.map((s) => $(s as HTMLElement, "strong").textContent)).toEqual([
+      "Casual",
+      "Elegant",
+      "Fun",
+      "Professional",
+    ]);
+    expect(styles[2].textContent).toContain("She zoomed off to school yesterday");
+
+    const tip = $(out, ".suggestions .suggestion");
+    expect(tip.textContent).toContain("Use 'attend'");
+    expect(tip.textContent).toContain("She attends class");
+    expect(tip.textContent).toContain("Trang trọng hơn.");
+    expect(tip.textContent).toContain("More formal.");
+  });
+
+  it("says there are no mistakes and still shows styles and suggestions", async () => {
+    vi.mocked(ipc.checkText).mockResolvedValue({ ...result, mistakes: [] });
+    const root = await mount();
+    await open(root);
+    const out = $(root, "#result");
+    expect($(out, ".mistakes").textContent).toContain("No mistakes found");
+    expect(out.querySelectorAll(".styles .version")).toHaveLength(4);
+    expect(out.querySelectorAll(".suggestions .suggestion")).toHaveLength(1);
+  });
+
+  it("links a list item and its highlight in both directions, and click scrolls to the other", async () => {
+    const root = await mount();
+    await open(root);
+    const mark = $(root, "#result mark");
+    const item = $(root, "#result .mistakes li");
+    expect(mark.textContent).toBe("go");
+
+    item.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(mark.classList.contains("active")).toBe(true);
+    item.dispatchEvent(new MouseEvent("mouseleave"));
+    expect(mark.classList.contains("active")).toBe(false);
+
+    mark.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(item.classList.contains("active")).toBe(true);
+    mark.dispatchEvent(new MouseEvent("mouseleave"));
+    expect(item.classList.contains("active")).toBe(false);
+
+    item.click();
+    expect(mark.scrollIntoView).toHaveBeenCalled();
+    mark.click();
+    expect(item.scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("Cancel calls cancel_check, removes loading and keeps the text", async () => {
+    vi.mocked(ipc.checkText).mockReturnValue(new Promise(() => {}));
+    const root = await mount();
+    await open(root);
+    $(root, "#cancel").click();
+    await flush();
+    expect(ipc.cancelCheck).toHaveBeenCalledTimes(1);
+    expect($(root, "#loading").hidden).toBe(true);
+    expect(input(root).value).toBe(TEXT);
+  });
+
+  it("ignores an answer that arrives after Cancel", async () => {
+    let finish!: (r: CheckResult) => void;
+    vi.mocked(ipc.checkText).mockReturnValue(new Promise((r) => (finish = r)));
+    const root = await mount();
+    await open(root);
+    $(root, "#cancel").click();
+    finish(result);
+    await flush();
+    expect($(root, "#result").children).toHaveLength(0);
+  });
+
+  it("a Cancelled error after Cancel shows nothing", async () => {
+    let fail!: (e: AppError) => void;
+    vi.mocked(ipc.checkText).mockReturnValue(new Promise((_, rej) => (fail = rej)));
+    const root = await mount();
+    await open(root);
+    $(root, "#cancel").click();
+    fail({ kind: "Cancelled", message: "Cancelled" });
+    await flush();
+    expect($(root, "#error").textContent).toBe("");
+  });
+
+  describe("while Settings is still loading", () => {
+    let settingsReady!: () => void;
+    beforeEach(() => {
+      vi.mocked(ipc.getSettings).mockReturnValue(new Promise((r) => (settingsReady = () => r(settings))));
+    });
+
+    it("Cancel sends nothing to the endpoint", async () => {
+      const root = await mount();
+      await open(root);
+      $(root, "#cancel").click();
+      settingsReady();
+      await flush();
+      expect(ipc.cancelCheck).toHaveBeenCalledTimes(1);
+      expect(ipc.checkText).not.toHaveBeenCalled();
+      expect($(root, "#loading").hidden).toBe(true);
+    });
+
+    it("reopening with an empty capture sends nothing", async () => {
+      const root = await mount();
+      await open(root);
+      await open(root, captured({ text: "", from_selection: false, replace_allowed: false }));
+      settingsReady();
+      await flush();
+      expect(ipc.checkText).not.toHaveBeenCalled();
+    });
+
+    it("reopening with a too-long capture sends nothing", async () => {
+      const root = await mount();
+      await open(root);
+      await open(root, captured({ text: "a".repeat(4001), too_long: true }));
+      settingsReady();
+      await flush();
+      expect(ipc.checkText).not.toHaveBeenCalled();
+    });
+
+    it("reopening with new text sends only the new text", async () => {
+      const root = await mount();
+      await open(root);
+      await open(root, captured({ text: "Me likes it" }));
+      settingsReady();
+      await flush();
+      expect(ipc.checkText).toHaveBeenCalledTimes(1);
+      expect(ipc.checkText).toHaveBeenCalledWith("Me likes it");
+    });
+  });
+
+  it("Esc hides the panel", async () => {
+    const root = await mount();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(ipc.hidePanel).toHaveBeenCalledTimes(1);
+    expect(root.isConnected).toBe(true);
+  });
+});
+
+describe("stylesheet", () => {
+  // The .hidden property alone is not enough: an author `display` rule can override [hidden].
+  const visible = (el: HTMLElement) => getComputedStyle(el).display !== "none";
+
+  it("hides #loading, with Cancel, whenever no request runs", async () => {
+    document.head.replaceChildren(Object.assign(document.createElement("style"), { textContent: panelCss }));
+    let finish!: (r: CheckResult) => void;
+    vi.mocked(ipc.checkText).mockReturnValue(new Promise((r) => (finish = r)));
+    const root = await mount();
+    expect(visible($(root, "#loading"))).toBe(false); // no selection, nothing running
+    await open(root);
+    expect(visible($(root, "#loading"))).toBe(true);
+    expect(visible($(root, "#cancel"))).toBe(true);
+    finish(result);
+    await flush();
+    expect(visible($(root, "#loading"))).toBe(false); // success
+    vi.mocked(ipc.checkText).mockRejectedValue({ kind: "Timeout", message: "m" });
+    $(root, "#check").click();
+    await flush();
+    expect(visible($(root, "#loading"))).toBe(false); // error
+    vi.mocked(ipc.checkText).mockReturnValue(new Promise(() => {}));
+    $(root, "#check").click();
+    await flush();
+    $(root, "#cancel").click();
+    expect(visible($(root, "#loading"))).toBe(false); // Cancel
+  });
+});
+
+describe("errors", () => {
+  const cases: Array<[AppError, string, { retry: boolean; settings: boolean }]> = [
+    [{ kind: "Unreachable", message: "m", url: settings.base_url }, "Cannot reach http://localhost:8317/v1", { retry: true, settings: false }],
+    [{ kind: "Unauthorized", message: "m" }, "API key rejected", { retry: false, settings: true }],
+    [{ kind: "NotFound", message: "no such model", model: "gpt-x" }, "no such model (model: gpt-x)", { retry: false, settings: false }],
+    [{ kind: "RateLimited", message: "slow", status: 429 }, "Error 429: slow", { retry: true, settings: false }],
+    [{ kind: "Server", message: "boom", status: 500 }, "Error 500: boom", { retry: true, settings: false }],
+    [{ kind: "BadAnswer", message: "m" }, "The model returned an unreadable answer", { retry: true, settings: false }],
+    [{ kind: "Timeout", message: "m" }, "No answer after 45 seconds", { retry: true, settings: false }],
+    [{ kind: "TooLong", message: "m" }, "Text is too long (max 4000 characters)", { retry: false, settings: false }],
+    [{ kind: "NotConfigured", message: "m" }, "Set the AI endpoint to start checking.", { retry: false, settings: true }],
+  ];
+
+  it.each(cases)("%j", async (err, text, buttons) => {
+    vi.mocked(ipc.checkText).mockRejectedValue(err);
+    const root = await mount();
+    await open(root);
+    const box = $(root, "#error");
+    expect(box.textContent).toContain(text);
+    expect(!!box.querySelector("button.retry")).toBe(buttons.retry);
+    expect(!!box.querySelector("button.open-settings")).toBe(buttons.settings);
+    expect($(root, "#loading").hidden).toBe(true);
+    expect(input(root).value).toBe(TEXT);
+  });
+
+  it("Retry checks the same text again, and Open Settings opens Settings", async () => {
+    vi.mocked(ipc.checkText).mockRejectedValueOnce({ kind: "Timeout", message: "m" });
+    const root = await mount();
+    await open(root);
+    input(root).value = "edited after the error";
+    $(root, "#error button.retry").click();
+    await flush();
+    expect(ipc.checkText).toHaveBeenCalledTimes(2);
+    expect(ipc.checkText).toHaveBeenLastCalledWith(TEXT);
+    expect($(root, "#error").textContent).toBe("");
+
+    vi.mocked(ipc.checkText).mockRejectedValueOnce({ kind: "Unauthorized", message: "m" });
+    input(root).value = TEXT;
+    $(root, "#check").click();
+    await flush();
+    $(root, "#error button.open-settings").click();
+    expect(ipc.openSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("a new check clears the old error and the old result", async () => {
+    vi.mocked(ipc.checkText).mockRejectedValueOnce({ kind: "Timeout", message: "m" });
+    const root = await mount();
+    await open(root);
+    $(root, "#check").click();
+    await flush();
+    expect($(root, "#error").textContent).toBe("");
+    expect($(root, "#result").children.length).toBeGreaterThan(0);
+  });
+});
+
+describe("Replace buttons", () => {
+  it("are shown only when the capture allows Replace", async () => {
+    const root = await mount();
+    await open(root, captured({ replace_allowed: true }));
+    expect(root.querySelectorAll("#result button.replace")).toHaveLength(5);
+    await open(root, captured({ replace_allowed: false }));
+    expect(root.querySelectorAll("#result button.replace")).toHaveLength(0);
+    expect(root.querySelectorAll("#result button.copy")).toHaveLength(5);
+  });
+
+  it("call onReplace with that version's text", () => {
+    const onReplace = vi.fn();
+    const onCopy = vi.fn();
+    const box = document.createElement("div");
+    renderResult(box, result, { allowReplace: true, original: TEXT, onCopy, onReplace });
+    const versions = [...box.querySelectorAll(".version")];
+    $(versions[2], "button.replace").click();
+    $(versions[2], "button.copy").click();
+    expect(onReplace).toHaveBeenCalledWith(result.styles.elegant);
+    expect(onCopy).toHaveBeenCalledWith(result.styles.elegant);
+  });
+});
+
+describe("text from the model is never parsed as HTML", () => {
+  it("shows markup literally", async () => {
+    vi.mocked(ipc.checkText).mockResolvedValue({ ...result, corrected: "<img src=x onerror=alert(1)>" });
+    const root = await mount();
+    await open(root);
+    expect(root.querySelector("#result img")).toBeNull();
+    expect($(root, "#result .corrected").textContent).toContain("<img src=x");
+  });
+});
