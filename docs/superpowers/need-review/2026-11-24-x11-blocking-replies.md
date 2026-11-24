@@ -5,7 +5,7 @@
 - **Options considered** — (A) Accept the limit, as built. (B) A custom `x11rb::rust_connection::Stream` wrapper whose `poll` honours the deadline: bounds every wait, but needs the connect path rebuilt by hand (`DefaultStream`, auth, screen), and none of it can run on the owner's Mac or in `npm test`. (C) Run the read on a thread and give up after 2 s: bounds the caller, but leaves a thread stuck in a blocked read and the connection open.
 - **Reasoning** — (A) closes the owner-caused delays at no new risk. The remaining case needs a stuck X server, in which the whole desktop is already unusable.
 - **Impact** — With (A), the hotkey can wait longer than 2 s only when the X server itself stops answering. No new dependency, no interface change.
-- **Next steps** — Owner: approve (A) or ask for (B) or (C) as a follow-up task. Task 9 developer: no README change unless (B) or (C) is chosen.
+- **Next steps** — Owner approved (A) on 2026-11-24; spec Assumptions and plan Task 5 updated. Task 9 developer: no README change unless (B) or (C) is chosen.
 - **Why this needs review** — The spec and plan promise a 2 s overall timeout; this is the one case where that is not literally true.
 - **Trade-off** — A literal, total time bound versus a larger X11 transport change that cannot be tested off Linux.
 - **Alternatives — pros & cons** — (A) Pros: small, tested, no risk to the working path. Cons: an unresponsive X server can still block the capture. (B) Pros: every wait is bounded. Cons: replaces `RustConnection::connect`, more code on Linux only, checked only by the owner by hand. (C) Pros: small. Cons: leaks a blocked thread and connection on every timeout, and hides the problem instead of fixing it.

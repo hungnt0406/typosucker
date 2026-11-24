@@ -426,7 +426,10 @@ missing".
   focus), `linux_x11.rs` (`x11rb`: PRIMARY via a hidden window and
   `ConvertSelection`, reading the property in full with `GetProperty`
   in a loop (no fixed 16 KB length), INCR transfers handled via
-  `PropertyNotify` and `assemble_incr`, 2 s overall timeout;
+  `PropertyNotify` and `assemble_incr`, 2 s overall timeout checked on
+  every step the selection owner can delay (owner-approved: a single
+  blocking X-server reply is not bounded, see
+  `need-review/2026-11-24-x11-blocking-replies.md`);
   `_NET_ACTIVE_WINDOW` + `WM_CLASS`, focus via `_NET_ACTIVE_WINDOW` client
   message), `linux_wayland.rs` (`wl-clipboard-rs` primary read, reading the
   pipe to the end up to `MAX_SELECTION_BYTES + 1` to detect `TooLarge`;

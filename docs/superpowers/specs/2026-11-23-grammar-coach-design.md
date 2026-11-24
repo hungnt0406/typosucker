@@ -401,6 +401,9 @@ search for a word from one, open it, delete it, then Clear all.
   done by the owner by hand (plan section "Owner checks"), not by the
   developer or reviewer.
 - On Linux, an empty `WAYLAND_DISPLAY` counts as unset.
+- The Linux X11 selection read gives up after 2 seconds of waiting on the
+  selected app; a single answer from the X server itself is not time-limited
+  (a hung X server already freezes the desktop).
 
 ## Out of scope
 
