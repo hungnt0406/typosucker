@@ -3,10 +3,11 @@
 use crate::capture::{capture_system, detect_platform, Platform};
 use crate::settings::SettingsStore;
 use crate::types::{AppError, Captured};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tokio_util::sync::CancellationToken;
 
 /// True when the command line asks for a check (`typosucker --check`).
 pub fn wants_check(argv: &[String]) -> bool {
@@ -29,6 +30,38 @@ pub struct HotkeyState(pub Mutex<Option<String>>);
 pub struct PanelState {
     pub captured: Mutex<Option<Captured>>,
     pub request_running: AtomicBool,
+    /// The running check: its id and the token that aborts it.
+    request: Mutex<Option<(u64, CancellationToken)>>,
+    last_request_id: AtomicU64,
+}
+
+impl PanelState {
+    /// Starts a request: aborts the one still running and sets `request_running`.
+    pub fn begin_request(&self) -> (u64, CancellationToken) {
+        let id = self.last_request_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let token = CancellationToken::new();
+        if let Some((_, old)) = self.request.lock().unwrap().replace((id, token.clone())) {
+            old.cancel();
+        }
+        self.request_running.store(true, Ordering::SeqCst);
+        (id, token)
+    }
+
+    /// Ends request `id`. A newer request that took over keeps the flag set.
+    pub fn end_request(&self, id: u64) {
+        let mut slot = self.request.lock().unwrap();
+        if slot.as_ref().is_some_and(|(current, _)| *current == id) {
+            *slot = None;
+            self.request_running.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Aborts the running request, if any (the panel's Cancel button).
+    pub fn cancel_request(&self) {
+        if let Some((_, token)) = self.request.lock().unwrap().as_ref() {
+            token.cancel();
+        }
+    }
 }
 
 /// Registers `accel`; the old one is unregistered only after that worked.

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Captured, HistoryEntry, HistorySummary, Settings, SettingsView } from "./types";
+import { listen } from "@tauri-apps/api/event";
+import type { AppError, Captured, CheckResult, HistoryEntry, HistorySummary, Settings, SettingsView } from "./types";
 
 // The only place in the UI that calls invoke(). Typed wrappers for each
 // Tauri command are added here by the tasks that create the commands.
@@ -23,8 +24,18 @@ export const historyGet = (id: number) => call<HistoryEntry | null>("history_get
 export const historyDelete = (id: number) => call<void>("history_delete", { id });
 export const historyClear = () => call<void>("history_clear");
 
-// Panel opening. The backend also emits `panel:open` (a Captured) and
-// `panel:notice` (an AppError) to the panel window.
+// Panel opening. The backend emits `panel:open` (a Captured) and
+// `panel:notice` (an AppError) to the panel window; both listeners resolve to
+// a function that removes them.
+export const onPanelOpen = (handler: (c: Captured) => void) =>
+  listen<Captured>("panel:open", (e) => handler(e.payload));
+export const onPanelNotice = (handler: (e: AppError) => void) =>
+  listen<AppError>("panel:notice", (e) => handler(e.payload));
 export const currentCapture = () => call<Captured | null>("current_capture");
 export const openAccessibilitySettings = () => call<void>("open_accessibility_settings");
 export const hidePanel = () => call<void>("hide_panel");
+
+// Checking. `checkText` rejects with an AppError; `cancelCheck` aborts the running request.
+export const checkText = (text: string) => call<CheckResult>("check_text", { text });
+export const cancelCheck = () => call<void>("cancel_check");
+export const openSettings = () => call<void>("open_settings");

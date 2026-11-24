@@ -1,10 +1,11 @@
 //! Tauri commands: the only entry points the UI calls.
 
 use crate::ai_client;
+use crate::capture::MAX_CHARS;
 use crate::history::{HistoryEntry, HistoryState, HistorySummary};
 use crate::settings::{Settings, SettingsStore, SettingsView};
 use crate::hotkey::{register_hotkey, PanelState};
-use crate::types::{AppError, Captured};
+use crate::types::{AppError, Captured, CheckResult};
 use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
@@ -71,6 +72,67 @@ pub fn history_clear(history: State<'_, HistoryState>) -> Result<(), AppError> {
     history.store()?.clear()
 }
 
+// Checking (Task 7).
+
+/// Ends the request when dropped, also if the future is dropped half way.
+struct RunningRequest<'a>(&'a PanelState, u64);
+
+impl Drop for RunningRequest<'_> {
+    fn drop(&mut self) {
+        self.0.end_request(self.1);
+    }
+}
+
+/// The whole of `check_text`, without Tauri state types so tests can run it.
+/// The text is trimmed first: the offsets in the answer refer to what was sent.
+pub async fn run_check_text(
+    settings: &SettingsStore,
+    history: &HistoryState,
+    panel: &PanelState,
+    text: &str,
+) -> Result<CheckResult, AppError> {
+    let text = text.trim();
+    let config = settings.load();
+    let cfg = config.ai_config(settings.api_key()?)?;
+    if text.chars().count() > MAX_CHARS {
+        return Err(AppError::TooLong);
+    }
+
+    let (id, cancel) = panel.begin_request();
+    let _running = RunningRequest(panel, id);
+    let result = ai_client::check(&cfg, text, cancel).await?;
+
+    // A history problem never fails a check that worked.
+    if config.save_history {
+        let saved = history.store().and_then(|h| h.add(text, &cfg.explanation_languages, &cfg.model, &result));
+        if let Err(e) = saved {
+            eprintln!("history not saved: {e}");
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn check_text(
+    settings: State<'_, SettingsStore>,
+    history: State<'_, HistoryState>,
+    panel: State<'_, PanelState>,
+    text: String,
+) -> Result<CheckResult, AppError> {
+    run_check_text(&settings, &history, &panel, &text).await
+}
+
+#[tauri::command]
+pub fn cancel_check(panel: State<'_, PanelState>) {
+    panel.cancel_request();
+}
+
+/// Shows the Settings window (the panel's "Open Settings" button).
+#[tauri::command]
+pub fn open_settings(app: AppHandle) {
+    crate::show_settings(&app, false);
+}
+
 // Panel opening (Task 6).
 
 /// The capture the panel was opened with; the panel asks for it on start, in
@@ -95,5 +157,165 @@ pub fn open_accessibility_settings() -> Result<(), AppError> {
 pub fn hide_panel(app: AppHandle) {
     if let Some(w) = app.get_webview_window("panel") {
         let _ = w.hide();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::HistoryStore;
+    use crate::settings::MemoryStore;
+    use serde_json::{json, Value};
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use tempfile::TempDir;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn answer() -> String {
+        json!({
+            "detected_language": "English",
+            "mistakes": [{"start": 4, "end": 6, "wrong": "go", "fix": "went",
+                          "category": "verb tense", "explanations": {"English": "past"}}],
+            "corrected": "She went to school",
+            "styles": {"casual": "c", "elegant": "e", "fun": "f", "professional": "p"},
+            "suggestions": [{"title": "t", "example": "x", "explanations": {"English": "why"}}]
+        })
+        .to_string()
+    }
+
+    async fn server(delay: Duration) -> MockServer {
+        let s = MockServer::start().await;
+        let body = json!({"choices": [{"message": {"content": answer()}}]});
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body).set_delay(delay))
+            .mount(&s)
+            .await;
+        s
+    }
+
+    struct Fixture {
+        _dir: TempDir, // keeps the files alive
+        settings: SettingsStore,
+        history: HistoryState,
+        panel: PanelState,
+    }
+
+    fn fixture(base_url: &str, save_history: bool) -> Fixture {
+        let dir = TempDir::new().unwrap();
+        let settings = SettingsStore::new(dir.path().join("settings.json"), Box::new(MemoryStore::default()));
+        settings
+            .save(&Settings { base_url: base_url.into(), model: "gpt-x".into(), save_history, ..Settings::default() })
+            .unwrap();
+        let history = HistoryState(HistoryStore::open(&dir.path().join("history.sqlite3")));
+        Fixture { _dir: dir, settings, history, panel: PanelState::default() }
+    }
+
+    impl Fixture {
+        async fn check(&self, text: &str) -> Result<CheckResult, AppError> {
+            run_check_text(&self.settings, &self.history, &self.panel, text).await
+        }
+        fn rows(&self) -> usize {
+            self.history.store().unwrap().list(None).unwrap().len()
+        }
+    }
+
+    #[tokio::test]
+    async fn success_returns_the_result_and_saves_one_history_row() {
+        let s = server(Duration::ZERO).await;
+        let f = fixture(&s.uri(), true);
+        let result = f.check("  She go to school  ").await.unwrap();
+        assert_eq!(result.corrected, "She went to school");
+        assert_eq!(f.rows(), 1);
+        let saved = f.history.store().unwrap().get(1).unwrap().unwrap();
+        assert_eq!(saved.original, "She go to school", "the trimmed text is what was checked and saved");
+        assert_eq!(saved.model, "gpt-x");
+        assert_eq!(saved.explanation_languages, ["English"]);
+        assert_eq!(saved.result, result);
+        let body: Value = s.received_requests().await.unwrap()[0].body_json().unwrap();
+        assert_eq!(body["messages"][1]["content"], "She go to school");
+    }
+
+    #[tokio::test]
+    async fn save_history_off_saves_nothing() {
+        let s = server(Duration::ZERO).await;
+        let f = fixture(&s.uri(), false);
+        f.check("She go").await.unwrap();
+        assert_eq!(f.rows(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_history_store_that_failed_to_open_does_not_fail_the_check() {
+        let s = server(Duration::ZERO).await;
+        let mut f = fixture(&s.uri(), true);
+        f.history = HistoryState(Err(AppError::History("cannot open".into())));
+        assert!(f.check("She go").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn not_configured_sends_no_request() {
+        let s = server(Duration::ZERO).await;
+        let f = fixture("", true);
+        assert_eq!(f.check("She go").await, Err(AppError::NotConfigured));
+        assert!(s.received_requests().await.unwrap().is_empty());
+        assert!(!f.panel.request_running.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn text_over_4000_characters_is_not_sent() {
+        let s = server(Duration::ZERO).await;
+        let f = fixture(&s.uri(), true);
+        assert_eq!(f.check(&"a".repeat(4001)).await, Err(AppError::TooLong));
+        assert!(s.received_requests().await.unwrap().is_empty());
+        // Exactly 4000 characters (counted as characters, not bytes) goes through.
+        assert!(f.check(&"ọ".repeat(4000)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn request_running_is_set_during_the_request_and_cleared_after() {
+        let s = server(Duration::from_millis(150)).await;
+        let f = fixture(&s.uri(), true);
+        let (result, during) = tokio::join!(f.check("She go"), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            f.panel.request_running.load(Ordering::SeqCst)
+        });
+        assert!(result.is_ok());
+        assert!(during, "the panel must stay open while the request runs");
+        assert!(!f.panel.request_running.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn cancel_aborts_the_request_and_clears_the_flag() {
+        let s = server(Duration::from_secs(5)).await;
+        let f = fixture(&s.uri(), true);
+        let (result, _) = tokio::join!(f.check("She go"), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            f.panel.cancel_request();
+        });
+        assert_eq!(result, Err(AppError::Cancelled));
+        assert!(!f.panel.request_running.load(Ordering::SeqCst));
+        assert_eq!(f.rows(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_new_request_aborts_the_old_one_and_keeps_the_flag() {
+        let s = server(Duration::from_millis(200)).await;
+        let f = fixture(&s.uri(), true);
+        let (first, second, flag_after_first_ended) = tokio::join!(
+            f.check("one"),
+            async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                f.check("two").await
+            },
+            async {
+                // The first request was aborted at 50 ms; the second runs until 250 ms.
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                f.panel.request_running.load(Ordering::SeqCst)
+            },
+        );
+        assert_eq!(first, Err(AppError::Cancelled));
+        assert!(second.is_ok());
+        assert!(flag_after_first_ended, "the old request ending must not clear the new request's flag");
     }
 }

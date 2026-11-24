@@ -91,13 +91,14 @@ export async function initHistory(root: HTMLElement): Promise<void> {
         const entry = await historyGet(id);
         if (!entry) return refresh(); // gone since the list was drawn
         openId = id;
-        const original = document.createElement("p");
-        original.className = "original";
-        original.textContent = entry.original;
         const result = document.createElement("div");
         // Copy is wired in Task 8 (the History window passes `onCopy` then).
-        renderResult(result, entry.result, { allowReplace: false });
-        detail.replaceChildren(original, result);
+        renderResult(result, entry.result, {
+          allowReplace: false,
+          original: entry.original,
+          languages: entry.explanation_languages,
+        });
+        detail.replaceChildren(result);
       }
     } catch (e) {
       fail(e);
