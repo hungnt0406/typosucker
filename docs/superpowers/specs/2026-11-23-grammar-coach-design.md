@@ -364,6 +364,7 @@ search for a word from one, open it, delete it, then Clear all.
 | Accessibility permission missing (macOS) | Message with a button to open System Settings; the panel still opens with an empty box. |
 | Hotkey already taken | Error in Settings; the previous hotkey stays. |
 | Replace fails (source app closed) | Version stays on the clipboard; panel message "Could not paste; the text is on your clipboard". |
+| Replace key press fails (after focus) | Clipboard restored to what it held before; panel message "Could not paste; your clipboard was left as it was". |
 | History database cannot be opened | Checks still work; History shows the error; nothing is saved. |
 | Text over 4000 characters | Not sent; message shown. |
 

@@ -107,7 +107,9 @@ Rust, in `src-tauri/src/types.rs`. All types except `AppError` are
   `RateLimited { status: u16, message: String }`,
   `Server { status: u16, message: String }`, `BadAnswer`, `Timeout`,
   `Cancelled`, `TooLong`, `Keyring(String)`, `Accessibility`,
-  `History(String)`, `Hotkey(String)`, `PasteFailed`, `Other(String)`.
+  `History(String)`, `Hotkey(String)`, `PasteFailed`, `KeysFailed`,
+  `Other(String)`. (`KeysFailed` added by the owner in Task 10: the paste
+  key press failed and the clipboard was restored.)
   `message` on the three server variants is the server's error text.
   Serialized as one flat object `{ kind, message, url?, model?, status? }`:
   `kind` is the PascalCase variant name, `message` is the `Display` text,
@@ -673,10 +675,16 @@ rechecks the macOS Accessibility permission; the owner approved this fix.
   `replace_allowed` / source check, call `desk.accessibility_trusted()`. When
   it is false, return `AppError::Accessibility` with **no** clipboard
   snapshot, clipboard write, panel hide, focus or paste. If the paste fails,
-  restore the clipboard snapshot and return `AppError::PasteFailed`.
+  restore the clipboard snapshot and return `AppError::KeysFailed`
+  (owner-approved option C; `PasteFailed` stays for a failed focus, where
+  the version is left on the clipboard).
 - `replace_text`: on `Accessibility`, show the panel and emit `panel:notice`
   with that error, so the existing notice with the "Open System Settings"
   button appears (`errors.ts`, Task 7). Also return the error.
+- `KeysFailed`: kind `"KeysFailed"`, `Display` and `errors.ts` text exactly
+  "Could not paste; your clipboard was left as it was". `src/types.ts` adds
+  it to the kind union. `reopens_panel` in `commands.rs` accepts it like
+  `PasteFailed`, so the panel reopens with that notice.
 
 - [ ] **Step 1: failing Rust tests (fakes):**
   1. macOS, not trusted → `Err(Accessibility)`. The fake log has no
@@ -684,7 +692,7 @@ rechecks the macOS Accessibility permission; the owner approved this fix.
   2. macOS, trusted → the call order is exactly as before (snapshot, write,
      hide, focus, paste, wait, restore).
   3. Paste returns `Err` → the clipboard is restored with the original
-     snapshot and the result is `PasteFailed`, never `Ok`.
+     snapshot and the result is `KeysFailed`, never `Ok`.
   4. Linux X11 → `accessibility_trusted` is not consulted. Replace behaves as
      before.
   5. Capture: `copy()` returns `Err` → empty text, `from_selection = false`,
@@ -692,7 +700,9 @@ rechecks the macOS Accessibility permission; the owner approved this fix.
 - [ ] **Step 2: failing UI test:** `replace_text` rejects with
   `{kind: "Accessibility"}` → the panel shows the Accessibility text and the
   "Open System Settings" button. Pressing the button calls
-  `open_accessibility_settings`.
+  `open_accessibility_settings`. A rejected `replace_text` with `{kind: "KeysFailed"}` shows "Could not
+  paste; your clipboard was left as it was", not the "text is on your
+  clipboard" notice. `errors.test.ts` covers the `KeysFailed` text.
 - [ ] **Step 3:** Implement. Run `npm test`; it must exit 0.
 - [ ] **Step 4:** Native check on the Mac, only if it can run: with
   Accessibility granted, a TextEdit Replace still works (its own test
