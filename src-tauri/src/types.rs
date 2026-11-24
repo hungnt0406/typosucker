@@ -80,6 +80,7 @@ pub enum AppError {
     History(String),
     Hotkey(String),
     PasteFailed,
+    KeysFailed,
     Other(String),
 }
 
@@ -101,6 +102,7 @@ impl AppError {
             AppError::History(_) => "History",
             AppError::Hotkey(_) => "Hotkey",
             AppError::PasteFailed => "PasteFailed",
+            AppError::KeysFailed => "KeysFailed",
             AppError::Other(_) => "Other",
         }
     }
@@ -126,6 +128,7 @@ impl fmt::Display for AppError {
                 f.write_str("Typosucker needs the Accessibility permission to read your selection.")
             }
             AppError::PasteFailed => f.write_str("Could not paste; the text is on your clipboard"),
+            AppError::KeysFailed => f.write_str("Could not paste; your clipboard was left as it was"),
         }
     }
 }

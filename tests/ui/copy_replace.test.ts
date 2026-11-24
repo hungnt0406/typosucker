@@ -169,6 +169,16 @@ describe("Replace", () => {
     expect($(root, "#notice").textContent).toContain(PASTE_FAILED_TEXT);
   });
 
+  it("KeysFailed from replace_text says the clipboard was left as it was, not that the text is on it", async () => {
+    vi.mocked(ipc.replaceText).mockRejectedValue({ kind: "KeysFailed", message: "any text from the backend" });
+    const root = await panelWithResult();
+    $(version(root, "Casual"), ".replace").click();
+    await flush();
+    const text = $(root, "#notice").textContent;
+    expect(text).toContain("Could not paste; your clipboard was left as it was");
+    expect(text).not.toContain(PASTE_FAILED_TEXT);
+  });
+
   it("Accessibility from replace_text shows the permission notice and its button opens System Settings", async () => {
     vi.mocked(ipc.replaceText).mockRejectedValue({ kind: "Accessibility", message: "any text from the backend" });
     const root = await panelWithResult();

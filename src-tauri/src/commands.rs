@@ -180,7 +180,8 @@ impl PanelUi for TauriUi<'_> {
 
 /// Replaces the selection the panel was opened with (FR-032). If the source
 /// app cannot be focused the text stays on the clipboard, and the panel comes
-/// back with a notice; so it does when the Accessibility permission is missing. It runs off the main thread: it waits and sends keys.
+/// back with a notice; so it does when the paste key press fails (the clipboard
+/// is restored) or the Accessibility permission is missing. It runs off the main thread: it waits and sends keys.
 #[tauri::command(async)]
 pub fn replace_text(app: AppHandle, panel: State<'_, PanelState>, text: String) -> Result<(), AppError> {
     let cap = panel.captured.lock().unwrap().clone().ok_or_else(|| AppError::Other("replace not allowed".into()))?;
@@ -205,7 +206,7 @@ pub fn replace_text(app: AppHandle, panel: State<'_, PanelState>, text: String) 
 /// Replace errors the panel must show: the panel was hidden for the paste (or
 /// would be), so it comes back with a notice (FR-033, failure table).
 fn reopens_panel(e: &AppError) -> bool {
-    matches!(e, AppError::PasteFailed | AppError::Accessibility)
+    matches!(e, AppError::PasteFailed | AppError::KeysFailed | AppError::Accessibility)
 }
 
 #[cfg(test)]
@@ -223,6 +224,7 @@ mod tests {
     #[test]
     fn replace_errors_that_bring_the_panel_back_with_a_notice() {
         assert!(reopens_panel(&AppError::PasteFailed));
+        assert!(reopens_panel(&AppError::KeysFailed));
         assert!(reopens_panel(&AppError::Accessibility));
         assert!(!reopens_panel(&AppError::Other("replace not allowed".into())));
     }

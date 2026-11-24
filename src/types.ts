@@ -61,6 +61,7 @@ export type AppErrorKind =
   | "History"
   | "Hotkey"
   | "PasteFailed"
+  | "KeysFailed"
   | "Other";
 
 /** Flat object; the extra fields depend on `kind`. */

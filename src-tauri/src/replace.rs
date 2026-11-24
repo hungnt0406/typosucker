@@ -83,7 +83,8 @@ impl<B: TextBackend> Clipboard for PluginClipboard<B> {
 /// it nothing is touched. Then: snapshot, write, hide the panel, focus the
 /// source app, paste, wait, restore. When the source app cannot be focused
 /// nothing is pasted and the clipboard is not restored, so the owner can paste
-/// the text by hand. When the keys cannot be sent the clipboard is restored.
+/// the text by hand. When the keys cannot be sent the clipboard is restored and
+/// the error is `KeysFailed`.
 pub fn replace(
     p: Platform,
     text: &str,
@@ -109,7 +110,7 @@ pub fn replace(
     desk.focus(app).map_err(|_| AppError::PasteFailed)?;
     if keys.paste().is_err() {
         clip.restore(&saved);
-        return Err(AppError::PasteFailed);
+        return Err(AppError::KeysFailed);
     }
     std::thread::sleep(wait);
     clip.restore(&saved);
@@ -302,7 +303,7 @@ mod tests {
     fn a_failed_paste_restores_the_original_clipboard_and_is_never_ok() {
         let log: Log = Arc::default();
         let (result, log, _) = run_on(Platform::MacOs, Fake { paste_fails: true, ..Fake::new(&log) });
-        assert_eq!(result, Err(AppError::PasteFailed));
+        assert_eq!(result, Err(AppError::KeysFailed));
         // `Fake::restore` asserts that it gets the original snapshot back.
         assert_eq!(
             calls(&log),

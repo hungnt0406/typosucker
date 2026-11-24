@@ -20,6 +20,8 @@ const cases: Array<[AppError, string, boolean, boolean]> = [
     false,
     false,
   ],
+  [{ kind: "PasteFailed", message: "m" }, "Could not paste; the text is on your clipboard", false, false],
+  [{ kind: "KeysFailed", message: "m" }, "Could not paste; your clipboard was left as it was", false, false],
   [{ kind: "NotConfigured", message: "m" }, "Set the AI endpoint to start checking.", false, true],
   [{ kind: "History", message: "disk full" }, "disk full", false, false],
 ];
