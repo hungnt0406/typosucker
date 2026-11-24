@@ -121,7 +121,7 @@ TypeScript mirror in `src/types.ts` with identical field names.
 ## Parallel marks
 
 Tasks 2, 3, 4 and 5 depend only on Task 1 and could run in parallel. Task 6
-needs 5. Task 7 needs 2, 3 and 6. Task 8 needs 5 and 7. Task 9 needs all.
+needs 5. Task 7 needs 2, 3 and 6. Task 8 needs 5 and 7. Task 9 needs all. Task 10 (final-review fix) needs 8 and 9.
 (The board runs them one at a time, in order.)
 
 ---
@@ -649,6 +649,57 @@ SC-004.
   "Owner checks" below as a checklist with exact steps, so the owner can do
   them after the final review.
 - [ ] **Step 5:** Commit: `docs: README and packaging`.
+
+### Task 10: Replace rechecks Accessibility (final-review fix)
+
+**Covers:** FR-033 (Replace part), FR-032, SC-003, failure row "Accessibility
+permission missing". Added after the final review found that Replace never
+rechecks the macOS Accessibility permission; the owner approved this fix.
+
+**Files:**
+- Modify: `src-tauri/src/replace.rs`, `src-tauri/src/capture/mod.rs` (the
+  `Keys` trait and `EnigoKeys`), `src-tauri/src/commands.rs`, plus the fakes
+  and tests that implement `Keys`.
+- Test: the Rust tests in `replace.rs`, and the UI tests in
+  `tests/ui/copy_replace.test.ts`.
+
+**Interfaces:**
+- Changes: `Keys::copy(&self) -> Result<(), AppError>` and
+  `Keys::paste(&self) -> Result<(), AppError>` (they returned nothing before).
+  `EnigoKeys` returns `AppError::Other("could not send keys: <error>")` when
+  creating enigo or sending a key fails. Capture's `copy` caller treats an
+  error as "no selection" and keeps restoring the clipboard as it does now.
+- `replace(...)`: on macOS, as the very first step after the
+  `replace_allowed` / source check, call `desk.accessibility_trusted()`. When
+  it is false, return `AppError::Accessibility` with **no** clipboard
+  snapshot, clipboard write, panel hide, focus or paste. If the paste fails,
+  restore the clipboard snapshot and return `AppError::PasteFailed`.
+- `replace_text`: on `Accessibility`, show the panel and emit `panel:notice`
+  with that error, so the existing notice with the "Open System Settings"
+  button appears (`errors.ts`, Task 7). Also return the error.
+
+- [ ] **Step 1: failing Rust tests (fakes):**
+  1. macOS, not trusted → `Err(Accessibility)`. The fake log has no
+     snapshot, write, hide, focus or paste entry.
+  2. macOS, trusted → the call order is exactly as before (snapshot, write,
+     hide, focus, paste, wait, restore).
+  3. Paste returns `Err` → the clipboard is restored with the original
+     snapshot and the result is `PasteFailed`, never `Ok`.
+  4. Linux X11 → `accessibility_trusted` is not consulted. Replace behaves as
+     before.
+  5. Capture: `copy()` returns `Err` → empty text, `from_selection = false`,
+     and the clipboard is restored.
+- [ ] **Step 2: failing UI test:** `replace_text` rejects with
+  `{kind: "Accessibility"}` → the panel shows the Accessibility text and the
+  "Open System Settings" button. Pressing the button calls
+  `open_accessibility_settings`.
+- [ ] **Step 3:** Implement. Run `npm test`; it must exit 0.
+- [ ] **Step 4:** Native check on the Mac, only if it can run: with
+  Accessibility granted, a TextEdit Replace still works (its own test
+  document, and the clipboard comes back byte for byte). A revoked-permission
+  run is an owner check. Never revoke the permission yourself.
+- [ ] **Step 5:** Commit: `fix: Replace rechecks Accessibility and reports
+  failed key sends`.
 
 ---
 
