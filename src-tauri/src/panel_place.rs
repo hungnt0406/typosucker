@@ -40,10 +40,13 @@ fn fit(size: (u32, u32), mon: Rect, scale: f64) -> (u32, u32) {
 /// least partly on a monitor; otherwise the panel opens centred on `fallback`.
 pub fn place(remembered: Option<Rect>, monitors: &[(Rect, f64)], fallback: (Rect, f64)) -> Rect {
     if let Some(r) = remembered {
-        let strip_h = GRAB_BAR_HEIGHT.round() as i64;
+        // The bar is 20 logical px, so each monitor tests it at its own scale.
         let best = monitors
             .iter()
-            .map(|&(m, scale)| (overlap(r.x as i64, r.y as i64, r.w as i64, strip_h, m), m, scale))
+            .map(|&(m, scale)| {
+                let strip_h = (GRAB_BAR_HEIGHT * scale).round() as i64;
+                (overlap(r.x as i64, r.y as i64, r.w as i64, strip_h, m), m, scale)
+            })
             .filter(|&(area, ..)| area > 0)
             .max_by_key(|&(area, ..)| area);
         if let Some((_, mon, scale)) = best {
@@ -109,6 +112,15 @@ mod tests {
         let mem = Rect { x: 100, y: -100, w: 600, h: 500 };
         let r = place(Some(mem), &[(MAIN, 1.0)], (MAIN, 1.0));
         assert_eq!(r, Rect { x: 640, y: 180, w: 640, h: 720 });
+    }
+
+    #[test]
+    fn hidpi_grab_bar_is_measured_at_the_monitors_scale() {
+        // The 20 logical px bar is 40 physical px: it shows 10 px, though a
+        // 20 px strip would end at y = -10 and miss the screen.
+        let hidpi = Rect { x: 0, y: 0, w: 2880, h: 1800 };
+        let mem = Rect { x: 100, y: -30, w: 1000, h: 800 };
+        assert_eq!(place(Some(mem), &[(hidpi, 2.0)], (hidpi, 2.0)), mem);
     }
 
     #[test]
