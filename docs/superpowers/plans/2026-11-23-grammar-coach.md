@@ -365,7 +365,7 @@ missing".
     (`ClipSnapshot` keeps every item and type on macOS via `NSPasteboard`)
   - `pub trait Keys: Send + Sync { fn copy(&self); fn paste(&self); }`
     (Cmd on macOS, Ctrl on Linux, via `enigo`)
-  - `pub trait Desktop: Send + Sync { fn frontmost(&self) -> Option<SourceApp>; fn primary_selection(&self) -> Option<String>; fn accessibility_trusted(&self) -> bool; fn focus(&self, app: &SourceApp) -> Result<(), AppError>; }`
+  - `pub trait Desktop: Send + Sync { fn frontmost(&self) -> Option<SourceApp>; fn primary_selection(&self) -> Option<Selection>; fn accessibility_trusted(&self) -> bool; fn focus(&self, app: &SourceApp) -> Result<(), AppError>; }`
   - `pub fn is_terminal(id: &str) -> bool` in `terminals.rs`, matching
     case-insensitively: `com.apple.Terminal`, `com.googlecode.iterm2`,
     `com.mitchellh.ghostty`, `net.kovidgoyal.kitty`,
