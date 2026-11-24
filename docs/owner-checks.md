@@ -40,6 +40,36 @@ once after the final review.
   - Build the AppImage and `.deb`: `npm run build`; both are in
     `src-tauri/target/release/bundle/`.
 
+## Agent run, 2026-11-24 (task 9)
+
+Run on the Apple Silicon Mac against the release build
+`src-tauri/target/release/bundle/macos/Typosucker.app/Contents/MacOS/typosucker`
+(launched from the agent's shell, which has the Accessibility permission),
+with a throwaway `HOME` so the owner's settings and history were not touched.
+The AI endpoint was `scripts/fake-ai.mjs` behind a logging proxy. Keys were
+pressed with System Events; panel contents were read through the accessibility
+tree.
+
+| # | Result |
+|---|---|
+| 1 | Ran. Status item present in the menu bar; the app's `ApplicationType` is `UIElement` (no Dock icon). The menu labels could not be read through the accessibility tree; they match `lib.rs` (Check text, History, Settings, Quit). Seeing the menu is **not run, owner check**. |
+| 2 | Ran, passes. TextEdit text `She go to school yesterday` selected, `⌥⌘G`: the request's user message was exactly that text, the clipboard held `before` afterwards, TextEdit's text was unchanged, the panel showed the full result. |
+| 3 | Ran, passes. Nothing selected, `⌥⌘G`: panel window seen 468 ms after the key press (includes the 300 ms wait and the script's own overhead), no request sent, panel centred on the screen with the mouse, keystrokes went into the panel's box (typing `zzq` and `Cmd+Enter` sent a check of `zzq`). |
+| 4 | Ran, passes. Replace on the Elegant version: TextEdit now read `She attended school yesterday`, the panel closed, TextEdit was focused, the clipboard held `before`. |
+| 5 | Ran for Terminal.app, passes: Copy buttons only, no Replace; Copy put the Elegant text on the clipboard and the button read "Copied". iTerm2 and Ghostty are not installed: **not run, owner check**. |
+| 6 | Linux: **not run, owner check**. |
+
+Side effect: a first Apple event to Terminal hung and left the macOS prompt
+"osascript wants access to control Terminal.app" on screen. The agent did not
+answer it; the owner can dismiss it (Don't Allow is fine, nothing needs it).
+
+Also seen: five checks saved to the history database (stories 1, 2, 5 data).
+Gaps against spec stories 1–5: the Settings window (story 4) and the History
+window (story 5) were not opened by hand; their behaviour is covered by the
+Vitest tests, and the settings were pre-written to `settings.json`. The
+"Test connection" button and the first-launch note were not clicked. The
+visual look of the panel (dark and light) is **not run, owner check**.
+
 ## Results
 
 Record who ran each check, when, and what you saw, in the commit that ticks the
