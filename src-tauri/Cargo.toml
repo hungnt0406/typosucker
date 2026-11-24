@@ -22,6 +22,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "r
 keyring = "4"
 rusqlite = { version = "0.43", features = ["bundled"] }
 enigo = "0.6"
+tauri-plugin-global-shortcut = "2"
 
 [dev-dependencies]
 tempfile = "3.27.0"

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { HistoryEntry, HistorySummary, Settings, SettingsView } from "./types";
+import type { Captured, HistoryEntry, HistorySummary, Settings, SettingsView } from "./types";
 
 // The only place in the UI that calls invoke(). Typed wrappers for each
 // Tauri command are added here by the tasks that create the commands.
@@ -22,3 +22,9 @@ export const historyList = (query: string) => call<HistorySummary[]>("history_li
 export const historyGet = (id: number) => call<HistoryEntry | null>("history_get", { id });
 export const historyDelete = (id: number) => call<void>("history_delete", { id });
 export const historyClear = () => call<void>("history_clear");
+
+// Panel opening. The backend also emits `panel:open` (a Captured) and
+// `panel:notice` (an AppError) to the panel window.
+export const currentCapture = () => call<Captured | null>("current_capture");
+export const openAccessibilitySettings = () => call<void>("open_accessibility_settings");
+export const hidePanel = () => call<void>("hide_panel");
