@@ -83,6 +83,127 @@ pub fn assemble_incr(chunks: impl IntoIterator<Item = Vec<u8>>, max_bytes: usize
     selection_from(bytes, false, max_bytes)
 }
 
+/// What the X11 reader sees of an event; `linux_x11.rs` maps real events to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelEvent {
+    /// SelectionNotify; `converted` is false when the owner refused the target.
+    Notified { converted: bool },
+    /// PropertyNotify NEW_VALUE for our window and property.
+    NewValue,
+    Other,
+}
+
+/// One `GetProperty` answer.
+pub struct Page {
+    pub is_incr: bool,
+    pub bytes: Vec<u8>,
+    /// Bytes still unread after this page.
+    pub bytes_after: u32,
+}
+
+/// The connection is broken.
+#[derive(Debug)]
+pub struct PortError;
+
+/// What the PRIMARY reader needs from an X11 connection. The transfer logic
+/// (deadline, paging, INCR) is written against this so it is tested without X.
+pub trait SelectionPort {
+    fn now(&self) -> std::time::Instant;
+    fn sleep(&self, d: Duration);
+    /// Next queued event; `Ok(None)` when the queue is empty.
+    fn poll_event(&self) -> Result<Option<SelEvent>, PortError>;
+    /// The page of our property starting at `offset` (4-byte units).
+    fn get_page(&self, offset: u32) -> Option<Page>;
+    /// Deletes the property; this also asks an INCR owner for the next chunk.
+    fn delete_property(&self) -> Option<()>;
+}
+
+/// The owner's answer to one `ConvertSelection`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fetched {
+    /// The owner cannot convert to this target.
+    Unsupported,
+    Selection(Selection),
+}
+
+/// Waits until `f` accepts an event. Every pass first checks the shared
+/// deadline, so events that are always ready cannot outlast it.
+fn wait_for<T>(
+    port: &dyn SelectionPort,
+    deadline: std::time::Instant,
+    mut f: impl FnMut(&SelEvent) -> Option<T>,
+) -> Option<T> {
+    loop {
+        if port.now() >= deadline {
+            return None;
+        }
+        match port.poll_event().ok()? {
+            Some(ev) => {
+                if let Some(t) = f(&ev) {
+                    return Some(t);
+                }
+            }
+            None => port.sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+/// Reads a whole property page by page, then deletes it. The deadline is
+/// checked before every page; a read cut short by it is `None`, never a
+/// prefix. Stops after more than `MAX_SELECTION_BYTES`.
+fn read_property(port: &dyn SelectionPort, deadline: std::time::Instant) -> Option<(bool, Vec<u8>)> {
+    let mut bytes = Vec::new();
+    let mut offset = 0u32;
+    let is_incr = loop {
+        if port.now() >= deadline {
+            return None;
+        }
+        let page = port.get_page(offset)?;
+        bytes.extend_from_slice(&page.bytes);
+        offset += (page.bytes.len() / 4) as u32;
+        if page.bytes_after == 0 || bytes.len() > MAX_SELECTION_BYTES {
+            break page.is_incr;
+        }
+    };
+    port.delete_property()?;
+    Some((is_incr, bytes))
+}
+
+/// Reads the owner's answer after `ConvertSelection` was sent, INCR included,
+/// all before `deadline`. A transfer that breaks off or runs out of time is
+/// `None` (no selection), never a shorter text that looks complete.
+pub fn fetch_selection(port: &dyn SelectionPort, deadline: std::time::Instant) -> Option<Fetched> {
+    let converted = wait_for(port, deadline, |e| match e {
+        SelEvent::Notified { converted } => Some(*converted),
+        _ => None,
+    })?;
+    if !converted {
+        return Some(Fetched::Unsupported);
+    }
+    let (is_incr, bytes) = read_property(port, deadline)?;
+    if !is_incr {
+        return Some(Fetched::Selection(selection_from_bytes(bytes, MAX_SELECTION_BYTES)));
+    }
+
+    // INCR: the owner sends the data as a series of property changes, ending
+    // with an empty one.
+    let broken = std::cell::Cell::new(false);
+    let chunks = std::iter::from_fn(|| {
+        let chunk = wait_for(port, deadline, |e| (*e == SelEvent::NewValue).then_some(()))
+            .and_then(|_| read_property(port, deadline));
+        if chunk.is_none() {
+            broken.set(true);
+        }
+        chunk.map(|(_, bytes)| bytes)
+    });
+    let selection = assemble_incr(chunks, MAX_SELECTION_BYTES);
+    if broken.get() {
+        None
+    } else {
+        Some(Fetched::Selection(selection))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     MacOs,
@@ -542,6 +663,165 @@ mod tests {
     fn selection_from_bytes_marks_one_byte_over_the_cap() {
         assert_eq!(selection_from_bytes(b"abc".to_vec(), 3), Selection::Text("abc".into()));
         assert_eq!(selection_from_bytes(b"abcd".to_vec(), 3), Selection::TooLarge("abc".into()));
+    }
+
+    // ---- X11 transfer (deadline, paging, INCR) against a fake connection ----
+
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::time::Instant;
+
+    type NextValue = Box<dyn FnMut() -> Option<(bool, Vec<u8>)>>;
+
+    /// A fake X connection with its own clock. Every `poll_event` and
+    /// `get_page` costs `tick`, so tests can make a transfer run past the
+    /// deadline without sleeping for real.
+    struct FakePort {
+        base: Instant,
+        clock: Cell<Duration>,
+        tick: Duration,
+        events: RefCell<VecDeque<SelEvent>>,
+        /// The property now: (is INCR marker, bytes).
+        current: RefCell<(bool, Vec<u8>)>,
+        /// Deleting the property makes the owner send the next value (and
+        /// announce it), or nothing.
+        next: RefCell<NextValue>,
+        page_bytes: usize,
+        polls: Cell<u32>,
+        pages: Cell<u32>,
+        deletes: Cell<u32>,
+    }
+
+    impl FakePort {
+        fn new(events: Vec<SelEvent>, current: (bool, Vec<u8>)) -> FakePort {
+            FakePort {
+                base: Instant::now(),
+                clock: Cell::new(Duration::ZERO),
+                tick: Duration::ZERO,
+                events: RefCell::new(events.into()),
+                current: RefCell::new(current),
+                next: RefCell::new(Box::new(|| None)),
+                page_bytes: 1 << 20,
+                polls: Cell::default(),
+                pages: Cell::default(),
+                deletes: Cell::default(),
+            }
+        }
+        /// The owner answers with `data` in one property.
+        fn plain(data: &[u8]) -> FakePort {
+            FakePort::new(vec![SelEvent::Notified { converted: true }], (false, data.to_vec()))
+        }
+        /// The owner starts an INCR transfer and then sends `chunks`, an empty one last.
+        fn incr(chunks: Vec<Vec<u8>>) -> FakePort {
+            let mut p = FakePort::new(vec![SelEvent::Notified { converted: true }], (true, vec![0; 4]));
+            let mut chunks: VecDeque<_> = chunks.into();
+            p.next = RefCell::new(Box::new(move || chunks.pop_front().map(|c| (false, c))));
+            p
+        }
+        fn deadline(&self) -> Instant {
+            self.base + Duration::from_secs(2)
+        }
+        fn run(&self) -> Option<Fetched> {
+            fetch_selection(self, self.deadline())
+        }
+    }
+
+    impl SelectionPort for FakePort {
+        fn now(&self) -> Instant {
+            self.base + self.clock.get()
+        }
+        fn sleep(&self, d: Duration) {
+            self.clock.set(self.clock.get() + d);
+        }
+        fn poll_event(&self) -> Result<Option<SelEvent>, PortError> {
+            self.polls.set(self.polls.get() + 1);
+            self.sleep(self.tick);
+            Ok(self.events.borrow_mut().pop_front())
+        }
+        fn get_page(&self, offset: u32) -> Option<Page> {
+            self.pages.set(self.pages.get() + 1);
+            self.sleep(self.tick);
+            let (is_incr, data) = &*self.current.borrow();
+            let start = (offset as usize * 4).min(data.len());
+            let end = (start + self.page_bytes).min(data.len());
+            Some(Page { is_incr: *is_incr, bytes: data[start..end].to_vec(), bytes_after: (data.len() - end) as u32 })
+        }
+        fn delete_property(&self) -> Option<()> {
+            self.deletes.set(self.deletes.get() + 1);
+            if let Some(v) = (self.next.borrow_mut())() {
+                *self.current.borrow_mut() = v;
+                self.events.borrow_mut().push_back(SelEvent::NewValue);
+            }
+            Some(())
+        }
+    }
+
+    fn text(s: &str) -> Option<Fetched> {
+        Some(Fetched::Selection(Selection::Text(s.into())))
+    }
+
+    #[test]
+    fn x11_plain_property_is_read_whole_across_pages() {
+        let data = "Hello wörld, ".repeat(10);
+        let mut p = FakePort::plain(data.as_bytes());
+        p.page_bytes = 8;
+        assert_eq!(p.run(), text(&data));
+        assert!(p.pages.get() > 10, "read page by page");
+    }
+
+    #[test]
+    fn x11_refused_target_is_unsupported() {
+        let p = FakePort::new(vec![SelEvent::Other, SelEvent::Notified { converted: false }], (false, vec![]));
+        assert_eq!(p.run(), Some(Fetched::Unsupported));
+    }
+
+    #[test]
+    fn x11_incr_transfer_is_joined_until_the_empty_chunk() {
+        let p = FakePort::incr(vec![b"Hel".to_vec(), b"lo".to_vec(), vec![], b"never".to_vec()]);
+        assert_eq!(p.run(), text("Hello"));
+    }
+
+    #[test]
+    fn x11_expired_deadline_ignores_a_queued_matching_event() {
+        let p = FakePort::plain(b"late");
+        p.clock.set(Duration::from_secs(3));
+        assert_eq!(p.run(), None);
+        assert_eq!((p.pages.get(), p.deletes.get()), (0, 0), "no property is read after the deadline");
+    }
+
+    #[test]
+    fn x11_expired_deadline_ignores_queued_unrelated_events() {
+        let p = FakePort::new(vec![SelEvent::Other; 1000], (false, vec![]));
+        p.clock.set(Duration::from_secs(3));
+        assert_eq!(p.run(), None);
+        assert_eq!(p.polls.get(), 0, "the deadline is checked before the queue is read");
+    }
+
+    #[test]
+    fn x11_incr_stream_that_stays_ready_stops_at_the_deadline() {
+        let mut p = FakePort::new(vec![SelEvent::Notified { converted: true }], (true, vec![0; 4]));
+        p.next = RefCell::new(Box::new(|| Some((false, b"abcd".to_vec())))); // never ends
+        p.tick = Duration::from_millis(100);
+        assert_eq!(p.run(), None, "a transfer cut by the deadline is not a shorter selection");
+        assert!(p.pages.get() > 2, "it did read for a while");
+        assert!(p.pages.get() <= 21, "but not past 2 s: {} pages", p.pages.get());
+    }
+
+    #[test]
+    fn x11_incr_stalled_owner_is_none_after_the_deadline() {
+        let p = FakePort::incr(vec![b"ab".to_vec()]); // then no terminator, no more events
+        assert_eq!(p.run(), None);
+        assert!(p.clock.get() >= Duration::from_secs(2));
+    }
+
+    #[test]
+    fn x11_property_paging_stops_at_the_deadline() {
+        let mut p = FakePort::plain(&[b'a'; 40]);
+        p.page_bytes = 4; // 10 pages
+        p.tick = Duration::from_millis(300); // only about 6 fit in 2 s
+        assert_eq!(p.run(), None, "not the prefix that was read");
+        assert!(p.pages.get() < 10);
+        assert_eq!(p.deletes.get(), 0);
     }
 
     #[test]

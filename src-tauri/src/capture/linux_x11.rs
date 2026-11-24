@@ -4,10 +4,10 @@
 //! calls, so the type is a plain unit struct and trivially `Send + Sync`.
 
 use super::{
-    assemble_incr, selection_from_bytes, terminals::is_terminal, Desktop, Selection, MAX_SELECTION_BYTES,
+    fetch_selection, terminals::is_terminal, Desktop, Fetched, Page, PortError, SelEvent, Selection,
+    SelectionPort,
 };
 use crate::types::{AppError, SourceApp};
-use std::cell::Cell;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
@@ -112,85 +112,74 @@ impl Desktop for X11Desktop {
     }
 }
 
-/// Waits until `f` accepts an event, or the deadline passes.
-fn wait_for<T>(conn: &RustConnection, deadline: Instant, mut f: impl FnMut(&Event) -> Option<T>) -> Option<T> {
-    loop {
-        match conn.poll_for_event().ok()? {
-            Some(ev) => {
-                if let Some(t) = f(&ev) {
-                    return Some(t);
-                }
+/// 256 KB per `GetProperty` round trip.
+const CHUNK_LONGS: u32 = 64 * 1024;
+
+/// The tested transfer logic (`fetch_selection`) runs against this.
+struct X11Port<'a> {
+    conn: &'a RustConnection,
+    win: Window,
+    property: Atom,
+    incr: Atom,
+}
+
+impl SelectionPort for X11Port<'_> {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+
+    fn poll_event(&self) -> Result<Option<SelEvent>, PortError> {
+        let ev = self.conn.poll_for_event().map_err(|_| PortError)?;
+        Ok(ev.map(|ev| match ev {
+            Event::SelectionNotify(e) => SelEvent::Notified { converted: e.property != NONE },
+            Event::PropertyNotify(e)
+                if e.window == self.win && e.atom == self.property && e.state == Property::NEW_VALUE =>
+            {
+                SelEvent::NewValue
             }
-            None if Instant::now() >= deadline => return None,
-            None => std::thread::sleep(Duration::from_millis(5)),
-        }
+            _ => SelEvent::Other,
+        }))
+    }
+
+    fn get_page(&self, offset: u32) -> Option<Page> {
+        let r = self
+            .conn
+            .get_property(false, self.win, self.property, AtomEnum::ANY, offset, CHUNK_LONGS)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(Page { is_incr: r.type_ == self.incr, bytes: r.value, bytes_after: r.bytes_after })
+    }
+
+    fn delete_property(&self) -> Option<()> {
+        self.conn.delete_property(self.win, self.property).ok()?;
+        self.conn.flush().ok()
     }
 }
 
-/// Reads a whole property with `GetProperty` in a loop (no fixed length), then
-/// deletes it. Stops after more than `MAX_SELECTION_BYTES` bytes. Returns the
-/// property type and its bytes.
-fn read_property(conn: &RustConnection, win: Window, property: Atom) -> Option<(Atom, Vec<u8>)> {
-    const CHUNK_LONGS: u32 = 64 * 1024; // 256 KB per round trip
-    let mut bytes = Vec::new();
-    let mut offset = 0u32; // in 4-byte units
-    let kind = loop {
-        let r = conn.get_property(false, win, property, AtomEnum::ANY, offset, CHUNK_LONGS).ok()?.reply().ok()?;
-        bytes.extend_from_slice(&r.value);
-        offset += (r.value.len() / 4) as u32;
-        if r.bytes_after == 0 || bytes.len() > MAX_SELECTION_BYTES {
-            break r.type_;
-        }
-    };
-    // Deleting the property is also what asks an INCR owner for the next chunk.
-    conn.delete_property(win, property).ok()?;
-    conn.flush().ok()?;
-    Some((kind, bytes))
-}
-
 /// Asks the PRIMARY owner for UTF8_STRING (then STRING) and reads the answer,
-/// including an INCR transfer, within `SELECTION_TIMEOUT` overall.
+/// including an INCR transfer, within `SELECTION_TIMEOUT` overall (see
+/// `fetch_selection` for what the deadline does and does not bound).
 fn read_primary(conn: &RustConnection, win: Window) -> Option<Selection> {
     let deadline = Instant::now() + SELECTION_TIMEOUT;
-    let property = atom(conn, "TYPOSUCKER_SELECTION")?;
+    let port = X11Port {
+        conn,
+        win,
+        property: atom(conn, "TYPOSUCKER_SELECTION")?,
+        incr: atom(conn, "INCR")?,
+    };
     let utf8 = atom(conn, "UTF8_STRING")?;
-    let incr = atom(conn, "INCR")?;
     for target in [utf8, AtomEnum::STRING.into()] {
-        conn.convert_selection(win, AtomEnum::PRIMARY.into(), target, property, CURRENT_TIME).ok()?;
+        conn.convert_selection(win, AtomEnum::PRIMARY.into(), target, port.property, CURRENT_TIME).ok()?;
         conn.flush().ok()?;
-        let notify = wait_for(conn, deadline, |e| match e {
-            Event::SelectionNotify(ev) => Some(*ev),
-            _ => None,
-        })?;
-        if notify.property == NONE {
-            continue; // owner cannot convert to this target; try the next
+        match fetch_selection(&port, deadline)? {
+            Fetched::Selection(s) => return Some(s),
+            Fetched::Unsupported => continue, // try the next target
         }
-        let (kind, bytes) = read_property(conn, win, property)?;
-        if kind != incr {
-            return Some(selection_from_bytes(bytes, MAX_SELECTION_BYTES));
-        }
-
-        // INCR: the owner sends the data as a series of property changes,
-        // ending with an empty one. A transfer that breaks off is no
-        // selection, never a shorter text that looks complete.
-        let broken = Cell::new(false);
-        let chunks = std::iter::from_fn(|| {
-            let chunk = wait_for(conn, deadline, |e| match e {
-                Event::PropertyNotify(ev)
-                    if ev.window == win && ev.atom == property && ev.state == Property::NEW_VALUE =>
-                {
-                    Some(())
-                }
-                _ => None,
-            })
-            .and_then(|_| read_property(conn, win, property));
-            if chunk.is_none() {
-                broken.set(true);
-            }
-            chunk.map(|(_, bytes)| bytes)
-        });
-        let selection = assemble_incr(chunks, MAX_SELECTION_BYTES);
-        return if broken.get() { None } else { Some(selection) };
     }
     None
 }
