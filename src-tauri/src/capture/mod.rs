@@ -267,17 +267,26 @@ pub struct EnigoKeys;
 
 impl EnigoKeys {
     fn chord(letter: char) -> Result<(), AppError> {
-        let failed = |e: &dyn std::fmt::Display| AppError::Other(format!("could not send keys: {e}"));
         let modifier = if cfg!(target_os = "macos") { Key::Meta } else { Key::Control };
         // We check the Accessibility permission ourselves (FR-033); the
         // default settings would pop up the system prompt instead.
         let settings = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
-        let mut enigo = Enigo::new(&settings).map_err(|e| failed(&e))?;
-        // Always release the modifier, even when a press failed.
-        let pressed = enigo.key(modifier, Direction::Press);
-        let clicked = pressed.and_then(|_| enigo.key(Key::Unicode(letter), Direction::Click));
-        let _ = enigo.key(modifier, Direction::Release);
-        clicked.map_err(|e| failed(&e))
+        let mut enigo = Enigo::new(&settings).map_err(|e| Self::failed(&e))?;
+        Self::chord_with(&mut enigo, modifier, letter)
+    }
+
+    fn failed(e: &dyn std::fmt::Display) -> AppError {
+        AppError::Other(format!("could not send keys: {e}"))
+    }
+
+    /// Press the modifier, click the letter, release the modifier. The release
+    /// is always tried, even after a failure; the first error is the one
+    /// reported, and a failed release is an error when the rest worked.
+    fn chord_with(kb: &mut impl Keyboard, modifier: Key, letter: char) -> Result<(), AppError> {
+        let pressed = kb.key(modifier, Direction::Press);
+        let clicked = pressed.and_then(|_| kb.key(Key::Unicode(letter), Direction::Click));
+        let released = kb.key(modifier, Direction::Release);
+        clicked.and(released).map_err(|e| Self::failed(&e))
     }
 }
 
@@ -901,5 +910,71 @@ mod tests {
             platform_from(false, env(&[("WAYLAND_DISPLAY", ""), ("XDG_SESSION_TYPE", "x11")])),
             Platform::LinuxX11
         );
+    }
+
+    /// A keyboard that records every `key` call and fails the ones named in
+    /// `fail` (as "press", "click" or "release").
+    struct FakeKeyboard {
+        log: Vec<String>,
+        fail: &'static [&'static str],
+    }
+
+    impl Keyboard for FakeKeyboard {
+        fn fast_text(&mut self, _text: &str) -> enigo::InputResult<Option<()>> {
+            Ok(None)
+        }
+        fn key(&mut self, _key: Key, direction: Direction) -> enigo::InputResult<()> {
+            let name = match direction {
+                Direction::Press => "press",
+                Direction::Click => "click",
+                Direction::Release => "release",
+            };
+            self.log.push(name.into());
+            if self.fail.contains(&name) {
+                Err(enigo::InputError::Simulate(name))
+            } else {
+                Ok(())
+            }
+        }
+        fn raw(&mut self, _keycode: u16, _direction: Direction) -> enigo::InputResult<()> {
+            Ok(())
+        }
+    }
+
+    fn chord(fail: &'static [&'static str]) -> (Result<(), AppError>, Vec<String>) {
+        let mut kb = FakeKeyboard { log: vec![], fail };
+        let result = EnigoKeys::chord_with(&mut kb, Key::Meta, 'v');
+        (result, kb.log)
+    }
+
+    #[test]
+    fn a_chord_presses_clicks_and_releases() {
+        let (result, log) = chord(&[]);
+        assert_eq!(result, Ok(()));
+        assert_eq!(log, ["press", "click", "release"]);
+    }
+
+    #[test]
+    fn a_failed_modifier_release_is_an_error() {
+        let (result, log) = chord(&["release"]);
+        assert_eq!(result, Err(AppError::Other("could not send keys: simulating input failed: (release)".into())));
+        assert_eq!(log, ["press", "click", "release"]);
+    }
+
+    #[test]
+    fn a_failed_click_is_reported_and_the_modifier_is_still_released() {
+        let (result, log) = chord(&["click"]);
+        assert_eq!(result, Err(AppError::Other("could not send keys: simulating input failed: (click)".into())));
+        assert_eq!(log, ["press", "click", "release"]);
+    }
+
+    #[test]
+    fn an_earlier_error_wins_over_a_failed_release() {
+        let (result, log) = chord(&["click", "release"]);
+        assert_eq!(result, Err(AppError::Other("could not send keys: simulating input failed: (click)".into())));
+        assert_eq!(log, ["press", "click", "release"]);
+        let (result, log) = chord(&["press", "release"]);
+        assert_eq!(result, Err(AppError::Other("could not send keys: simulating input failed: (press)".into())));
+        assert_eq!(log, ["press", "release"]);
     }
 }
