@@ -188,7 +188,8 @@ replaced and the clipboard holds what it held before.
 2. **Given** the text came from a selection in a non-terminal app on macOS or
    Linux X11, **when** the owner presses Replace on a version, **then** the
    panel closes, the original app is focused again, the version replaces the
-   selection, and the clipboard is restored to what it held before.
+   selection, and the clipboard is restored to what it held before (on Linux:
+   its plain text, or empty if it held no text; see FR-032).
 3. **Given** the text came from a terminal, from Linux Wayland, or was typed
    in the panel, **then** Replace is not shown, only Copy.
 
@@ -295,7 +296,10 @@ search for a word from one, open it, delete it, then Clear all.
   source app is not a terminal, and the platform is macOS or Linux X11.
 - **FR-032** Replace saves the clipboard, puts the version on it, closes the
   panel, focuses the source app, sends Cmd+V (macOS) or Ctrl+V (Linux X11),
-  waits 300 ms, and restores the saved clipboard.
+  waits 300 ms, and restores the saved clipboard. On macOS every item and
+  type is restored. On Linux only plain text is restored: if the clipboard
+  held no text (empty, an image, other formats), it is cleared after the
+  paste so the version does not stay on it; non-text formats are lost.
 - **FR-033** On macOS, if the app lacks the Accessibility permission when it
   needs it (capture or Replace), it shows a message with a button that opens
   the right System Settings pane.

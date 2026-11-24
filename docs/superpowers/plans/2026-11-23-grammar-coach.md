@@ -587,12 +587,20 @@ SC-004.
     panel → focus source → paste → sleep `wait` → restore snapshot. If focus
     fails: no paste, text left on the clipboard (no restore), return
     `PasteFailed`.
+  - Linux clipboard (`PluginClipboard`, text only; owner-approved option A in
+    `need-review/2026-11-24-linux-replace-clipboard.md`): `snapshot` records
+    whether the clipboard held text; `restore` writes the saved text back, or,
+    when no text was saved, **clears** the clipboard (the plugin's `clear`)
+    so the version never stays on it. macOS `MacClipboard` is unchanged.
   - Commands: `copy_text(text)` (clipboard write via the clipboard plugin),
     `replace_text(text)`.
 - [ ] **Step 1: Rust tests with fakes:** call order exactly snapshot, write,
   hide, focus, paste, (wait), restore; restore receives the original snapshot
   (SC-002); not allowed → no clipboard or key calls; focus fails → no paste,
   no restore, `PasteFailed`; Wayland/terminal `Captured` → refused.
+  Linux restore logic, tested through a fake text-only backend: saved text →
+  written back; nothing saved (empty or non-text clipboard) → clear called
+  and no text written; focus fails → neither restore nor clear.
 - [ ] **Step 2: UI tests:** Copy writes via `copy_text` and shows "Copied"
   for 2 s (fake timers) then the label returns; Replace calls `replace_text`
   with that version's text; `PasteFailed` shows "Could not paste; the text is
