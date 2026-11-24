@@ -245,6 +245,47 @@ mod tests {
         assert_eq!(calls(&log), ["snapshot", "write She went", "hide", "focus com.apple.TextEdit"]);
     }
 
+    /// Records the thread each call arrives on, for the main-thread boundary.
+    struct ThreadKeys {
+        log: Log,
+    }
+
+    impl Keys for ThreadKeys {
+        fn copy(&self) {}
+        fn paste(&self) {
+            note(&self.log, format!("paste on {}", std::thread::current().name().unwrap_or("?")));
+        }
+    }
+
+    /// The key call crosses to the main thread (macOS: enigo aborts the
+    /// process anywhere else), while the rest of the sequence, the wait
+    /// included, stays on the worker, in the same order.
+    #[test]
+    fn paste_runs_on_the_main_thread_and_everything_else_stays_on_the_worker() {
+        use crate::capture::main_thread::fake::{ScopedThread, FAKE_MAIN};
+        use crate::capture::OnMain;
+
+        let log: Log = Arc::default();
+        let fake = Fake { log: log.clone(), focus_fails: false };
+        let keys = OnMain(ThreadKeys { log: log.clone() }, ScopedThread);
+        let wait = Duration::from_millis(60);
+        let worker = std::thread::Builder::new().name("worker".into());
+        let result = {
+            let (cap, fake, keys) = (captured(true), &fake, &keys);
+            std::thread::scope(|s| {
+                worker.spawn_scoped(s, move || replace("She went", &cap, fake, keys, fake, fake, wait)).unwrap().join().unwrap()
+            })
+        };
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            calls(&log),
+            ["snapshot", "write She went", "hide", "focus com.apple.TextEdit", format!("paste on {FAKE_MAIN}").as_str(), "restore"]
+        );
+        let log = log.lock().unwrap();
+        let at = |name: &str| log.iter().find(|(c, _)| c.starts_with(name)).unwrap().1;
+        assert!(at("restore").duration_since(at("paste")) >= wait, "the wait still runs between paste and restore");
+    }
+
     /// A text-only clipboard backend, like the Tauri plugin: it holds text or
     /// nothing (an empty or non-text clipboard reads as `None`).
     struct TextOnly {

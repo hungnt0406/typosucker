@@ -10,7 +10,10 @@ mod linux_wayland;
 mod linux_x11;
 #[cfg(target_os = "macos")]
 mod macos;
+pub(crate) mod main_thread;
 pub mod terminals;
+
+pub use main_thread::OnMain;
 
 use crate::types::{AppError, Captured, SourceApp};
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
@@ -291,6 +294,15 @@ impl Keys for EnigoKeys {
     }
 }
 
+/// The key sender of this OS. macOS: `EnigoKeys` on the main thread, because
+/// enigo aborts the process anywhere else (see `main_thread`).
+pub fn system_keys() -> Box<dyn Keys> {
+    #[cfg(target_os = "macos")]
+    return Box::new(OnMain(EnigoKeys, main_thread::Gcd));
+    #[cfg(not(target_os = "macos"))]
+    Box::new(EnigoKeys)
+}
+
 /// `capture` never touches the clipboard on Linux (it reads PRIMARY), so it
 /// gets this stub. Replace uses `replace::PluginClipboard` there.
 #[cfg(target_os = "linux")]
@@ -315,12 +327,12 @@ impl Clipboard for NoClipboard {
 pub fn capture_system() -> Result<Captured, AppError> {
     let p = detect_platform();
     #[cfg(target_os = "macos")]
-    return capture(p, &MacClipboard, &EnigoKeys, &MacDesktop, CAPTURE_WAIT);
+    return capture(p, &MacClipboard, &*system_keys(), &MacDesktop, CAPTURE_WAIT);
     #[cfg(target_os = "linux")]
     {
         let desk: Box<dyn Desktop> =
             if p == Platform::LinuxWayland { Box::new(WaylandDesktop) } else { Box::new(X11Desktop) };
-        capture(p, &NoClipboard, &EnigoKeys, &*desk, CAPTURE_WAIT)
+        capture(p, &NoClipboard, &*system_keys(), &*desk, CAPTURE_WAIT)
     }
 }
 
