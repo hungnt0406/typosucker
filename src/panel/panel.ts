@@ -35,12 +35,15 @@ export async function initPanel(root: HTMLElement): Promise<void> {
   const life = (previous = new AbortController());
 
   root.innerHTML = `
-    <textarea id="input" placeholder="Type or paste text to check" rows="4"></textarea>
-    <div class="buttons"><button id="check">Check</button></div>
-    <div id="notice" role="status"></div>
-    <div id="loading" hidden><span>Checking...</span> <button id="cancel">Cancel</button></div>
-    <div id="error" role="alert"></div>
-    <div id="result"></div>`;
+    <div id="grab" data-tauri-drag-region aria-hidden="true"><span class="grip" data-tauri-drag-region></span></div>
+    <div id="content">
+      <textarea id="input" placeholder="Type or paste text to check" rows="4"></textarea>
+      <div class="buttons"><button id="check">Check</button></div>
+      <div id="notice" role="status"></div>
+      <div id="loading" hidden><span>Checking...</span> <button id="cancel">Cancel</button></div>
+      <div id="error" role="alert"></div>
+      <div id="result"></div>
+    </div>`;
   const $ = <T extends HTMLElement>(sel: string) => root.querySelector<T>(sel)!;
   const input = $<HTMLTextAreaElement>("#input");
   const notice = $("#notice");

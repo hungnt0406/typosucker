@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Permissions for the three Typosucker windows",
   "windows": ["panel", "history", "settings"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }
