@@ -358,7 +358,9 @@ missing".
 - Produces:
   - `pub enum Platform { MacOs, LinuxX11, LinuxWayland }` and
     `pub fn detect_platform() -> Platform` (Linux: Wayland when
-    `WAYLAND_DISPLAY` is set or `XDG_SESSION_TYPE == "wayland"`, else X11)
+    `WAYLAND_DISPLAY` is set **and non-empty**, or `XDG_SESSION_TYPE ==
+    "wayland"`; else X11. An empty `WAYLAND_DISPLAY` counts as unset —
+    owner-approved)
   - `pub trait Clipboard: Send + Sync { fn snapshot(&self) -> ClipSnapshot; fn restore(&self, s: &ClipSnapshot); fn change_count(&self) -> u64; fn read_text(&self) -> Option<String>; fn write_text(&self, t: &str); }`
     (`ClipSnapshot` keeps every item and type on macOS via `NSPasteboard`)
   - `pub trait Keys: Send + Sync { fn copy(&self); fn paste(&self); }`
@@ -373,7 +375,15 @@ missing".
     `wezterm`, `ghostty`, `tilix`, `terminator`, `xfce4-terminal`, `foot`.
     VS Code, Cursor, Zed and JetBrains ids are **not** terminals.
   - `pub fn capture(p: Platform, clip: &dyn Clipboard, keys: &dyn Keys, desk: &dyn Desktop, wait: Duration) -> Result<Captured, AppError>`
-    with `CAPTURE_WAIT = 300 ms` and `MAX_CHARS = 4000`.
+    with `CAPTURE_WAIT = 300 ms`, `MAX_CHARS = 4000` and
+    `MAX_SELECTION_BYTES = 1_048_576` (1 MB).
+  - `Desktop::primary_selection` returns `Option<Selection>` where
+    `pub enum Selection { Text(String), TooLarge(String) }`: `Text` is the
+    **whole** selection; `TooLarge` holds the first `MAX_SELECTION_BYTES`
+    (cut on a UTF-8 char boundary) when the selection is larger.
+    `capture` turns `TooLarge` into `from_selection = true`,
+    `too_long = true`, with the kept text trimmed; it never reports
+    `TooLarge` as no selection, even when the kept part is only whitespace.
 - [ ] **Step 1: tests with fake `Clipboard`/`Keys`/`Desktop`:**
   1. macOS, selection present (fake clipboard changes on `copy()`) → text
      returned trimmed, `from_selection = true`, clipboard restored to the
@@ -394,19 +404,38 @@ missing".
      `com.microsoft.VSCode`, `com.todesktop.230313mzl4w4u92` (Cursor),
      `dev.zed.Zed` → false.
   9. `detect_platform` with env combinations (inject a getter, do not set
-     process env in parallel tests).
+     process env in parallel tests): `WAYLAND_DISPLAY="wayland-0"` →
+     Wayland; `WAYLAND_DISPLAY=""` with `XDG_SESSION_TYPE=x11` → X11;
+     `WAYLAND_DISPLAY` unset with `XDG_SESSION_TYPE=wayland` → Wayland;
+     neither → X11.
+  10. Linux, PRIMARY of 20000 `a` → `Selection::Text` of all 20000,
+      `too_long = true`, text length 20000 chars.
+  11. Linux, PRIMARY of 16004 spaces then `hello` → text `hello`,
+      `from_selection = true`, `too_long = false`.
+  12. Linux, `Selection::TooLarge` of only spaces → `from_selection = true`,
+      `too_long = true` (not "no selection").
+  13. X11 INCR: unit-test the INCR reassembly as a pure function over a
+      sequence of chunks (`assemble_incr(chunks, max_bytes) -> Selection`):
+      chunks joined in order; zero-length chunk ends the transfer; exceeding
+      `max_bytes` → `TooLarge` with a char-boundary cut; invalid UTF-8 →
+      lossy conversion, never a panic.
 - [ ] **Step 2:** Implement fakes in `#[cfg(test)]`; implement real
   `macos.rs` (`NSPasteboard` snapshot/restore of all items and types,
   `changeCount`, `NSWorkspace.frontmostApplication` bundle id and name,
   `AXIsProcessTrusted` via `ApplicationServices` extern, `activate` for
   focus), `linux_x11.rs` (`x11rb`: PRIMARY via a hidden window and
-  `ConvertSelection`, `_NET_ACTIVE_WINDOW` + `WM_CLASS`, focus via
-  `_NET_ACTIVE_WINDOW` client message), `linux_wayland.rs`
-  (`wl-clipboard-rs` primary read; `frontmost` returns `None`).
+  `ConvertSelection`, reading the property in full with `GetProperty`
+  in a loop (no fixed 16 KB length), INCR transfers handled via
+  `PropertyNotify` and `assemble_incr`, 2 s overall timeout;
+  `_NET_ACTIVE_WINDOW` + `WM_CLASS`, focus via `_NET_ACTIVE_WINDOW` client
+  message), `linux_wayland.rs` (`wl-clipboard-rs` primary read, reading the
+  pipe to the end up to `MAX_SELECTION_BYTES + 1` to detect `TooLarge`;
+  `frontmost` returns `None`). No fixed read cap other than
+  `MAX_SELECTION_BYTES`.
   Real platform files are compiled only on their OS (`#[cfg]`).
-- [ ] **Step 3:** Manual check on the Mac with a tiny `#[ignore]` test or
-  debug command: select text in TextEdit, run capture, text returned and the
-  clipboard unchanged. Note the result in the commit message.
+- [ ] **Step 3:** Keep the `#[ignore]` native tests runnable by hand. The
+  TextEdit selection check is an **owner check** (see "Owner checks"); the
+  developer and reviewer do not run it and do not block on it.
 - [ ] **Step 4:** Commit: `feat: text capture and source app detection`.
 
 ### Task 6: Hotkey, `--check`, and opening the panel
@@ -456,10 +485,10 @@ FR-033 (prompt), SC-001, story 2 scenario 1, story 4 scenario 1, failure row
 - [ ] **Step 2:** Implement; wire tray `check`; wire single-instance argv to
   `trigger_check` when `wants_check`; on first launch with `--check`, run
   `trigger_check` after setup.
-- [ ] **Step 3:** Manual check on the Mac: press ⌥⌘G with and without a
-  selection; panel appears quickly (target under 500 ms) and on the screen
-  with the mouse; `Typosucker --check` from a terminal while running opens
-  the panel. Note the results in the commit message.
+- [ ] **Step 3:** Run `Typosucker --check` from a terminal while the app
+  runs and confirm (logs or a debug event) that `trigger_check` ran. The
+  hotkey press and panel timing are **owner checks** (see "Owner checks");
+  do not block on them.
 - [ ] **Step 4:** Commit: `feat: global hotkey, --check and panel opening`.
 
 ### Task 7: Panel UI and the check command
@@ -568,10 +597,9 @@ SC-004.
   in that case: emit `panel:notice`, show panel).
 - [ ] **Step 3:** Implement and wire the panel buttons and the History
   window's Copy.
-- [ ] **Step 4:** Manual check on the Mac: TextEdit selection → Replace with
-  the fake server's "casual" version → text replaced, clipboard holds what
-  it held before; in Terminal → no Replace button. Note results in the
-  commit message.
+- [ ] **Step 4:** The TextEdit Replace check and the Terminal no-Replace
+  check are **owner checks** (see "Owner checks"); the fake-backed tests in
+  Step 1 are the developer's evidence. Do not block on them.
 - [ ] **Step 5:** Commit: `feat: copy and replace with clipboard restore`.
 
 ### Task 9: README, packaging, final checks
@@ -604,11 +632,32 @@ SC-004.
 - [ ] **Step 3:** `npm run build` produces the macOS `.app` (unsigned).
   Linux bundles are built by the owner on Linux; verify `tauri.conf.json`
   lists the targets.
-- [ ] **Step 4:** Walk through spec stories 1–5 on the Mac with the fake
-  server and note any gap as a follow-up in the commit message.
+- [ ] **Step 4:** Walk through what an agent can run of spec stories 1–5
+  with the fake server (Settings, typed text in the panel, History) and note
+  any gap in the commit message. Write `docs/owner-checks.md` listing the
+  "Owner checks" below as a checklist with exact steps, so the owner can do
+  them after the final review.
 - [ ] **Step 5:** Commit: `docs: README and packaging`.
 
 ---
+
+## Owner checks
+
+Agent runs have no macOS Accessibility permission and cannot press keys in
+other apps. These checks are done by the owner by hand after the final
+review (owner-approved, `docs/superpowers/need-review/2026-11-23-linux-capture-limits.md`).
+No task blocks on them; each task notes them as "not run, owner check".
+
+1. Tray icon and menu (Check text, History, Settings, Quit) appear; no Dock
+   icon.
+2. TextEdit: select text, press ⌥⌘G → panel shows the text; the clipboard
+   afterwards holds what it held before.
+3. ⌥⌘G with nothing selected → panel with an empty, focused box, within
+   about half a second, on the screen with the mouse.
+4. Replace in TextEdit → selection replaced; clipboard restored.
+5. Terminal / iTerm2 / Ghostty → no Replace button, Copy works.
+6. On Linux: long selection (over 4000 characters) shows "Text is too long";
+   Wayland shortcut bound to `typosucker --check` opens the panel.
 
 ## Self-review
 

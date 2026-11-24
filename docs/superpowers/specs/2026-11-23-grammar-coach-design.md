@@ -259,7 +259,10 @@ search for a word from one, open it, delete it, then Clear all.
   terminals are not detected (treated as their editor).
 - **FR-015** Captured text is trimmed. Text over 4000 characters is not sent;
   the panel shows it with the message "Text is too long (max 4000
-  characters)".
+  characters)". On Linux the whole PRIMARY selection is read (including X11
+  incremental transfers) before trimming and counting, up to a 1 MB safety
+  cap. A selection over the cap is reported as too long, never as "no
+  selection", and never silently cut to a shorter text that looks complete.
 
 **Panel**
 
@@ -393,6 +396,11 @@ search for a word from one, open it, delete it, then Clear all.
 - Release builds are local and unsigned.
 - 4000-character limit and 45-second timeout are fixed, not settings.
 - On macOS, Accessibility is needed for both capture (Cmd+C) and Replace.
+- Agent runs have no macOS Accessibility permission and cannot press keys in
+  other apps, so checks that need a real selection, the hotkey or Replace are
+  done by the owner by hand (plan section "Owner checks"), not by the
+  developer or reviewer.
+- On Linux, an empty `WAYLAND_DISPLAY` counts as unset.
 
 ## Out of scope
 
