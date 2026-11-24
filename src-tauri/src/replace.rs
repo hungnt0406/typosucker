@@ -16,25 +16,53 @@ pub trait PanelUi {
     fn hide_panel(&self);
 }
 
-/// The CLIPBOARD through the Tauri clipboard plugin: text only, so a Linux
-/// Replace restores a text clipboard. When the clipboard held no text the
-/// version stays on it rather than risk wiping something that is not text.
+/// What a text-only clipboard offers (the Tauri clipboard plugin on Linux).
+/// `text` is `None` when the clipboard is empty or holds something that is
+/// not text.
+pub trait TextBackend: Send + Sync {
+    fn text(&self) -> Option<String>;
+    fn put_text(&self, t: &str);
+    fn clear_text(&self);
+}
+
+impl TextBackend for AppHandle {
+    fn text(&self) -> Option<String> {
+        self.clipboard().read_text().ok()
+    }
+    fn put_text(&self, t: &str) {
+        if let Err(e) = self.clipboard().write_text(t) {
+            eprintln!("cannot write the clipboard: {e}");
+        }
+    }
+    fn clear_text(&self) {
+        if let Err(e) = self.clipboard().clear() {
+            eprintln!("cannot clear the clipboard: {e}");
+        }
+    }
+}
+
+/// The CLIPBOARD through a text-only backend, the Tauri clipboard plugin by
+/// default. A Linux Replace restores the saved text; when the clipboard held
+/// no text (empty, an image, other formats) it clears the clipboard instead,
+/// so the version does not stay on it. Non-text formats are lost (FR-032).
 /// macOS uses `MacClipboard`, which keeps every item and type.
-pub struct PluginClipboard(pub AppHandle);
+pub struct PluginClipboard<B: TextBackend = AppHandle>(pub B);
 
 const TEXT_TYPE: &str = "text/plain";
 
-impl Clipboard for PluginClipboard {
+impl<B: TextBackend> Clipboard for PluginClipboard<B> {
+    /// Records the text, or an empty snapshot when the clipboard held none.
     fn snapshot(&self) -> ClipSnapshot {
-        match self.read_text() {
+        match self.read_text().filter(|t| !t.is_empty()) {
             Some(t) => ClipSnapshot { items: vec![vec![(TEXT_TYPE.into(), t.into_bytes())]] },
             None => ClipSnapshot::default(),
         }
     }
     fn restore(&self, s: &ClipSnapshot) {
         let text = s.items.iter().flatten().find(|(t, _)| t == TEXT_TYPE);
-        if let Some((_, bytes)) = text {
-            self.write_text(&String::from_utf8_lossy(bytes));
+        match text {
+            Some((_, bytes)) => self.write_text(&String::from_utf8_lossy(bytes)),
+            None => self.0.clear_text(),
         }
     }
     /// Unused: Linux never waits for a clipboard change.
@@ -42,12 +70,10 @@ impl Clipboard for PluginClipboard {
         0
     }
     fn read_text(&self) -> Option<String> {
-        self.0.clipboard().read_text().ok()
+        self.0.text()
     }
     fn write_text(&self, t: &str) {
-        if let Err(e) = self.0.clipboard().write_text(t) {
-            eprintln!("cannot write the clipboard: {e}");
-        }
+        self.0.put_text(t);
     }
 }
 
@@ -217,5 +243,58 @@ mod tests {
         let (result, log) = run(&captured(true), true, Duration::ZERO);
         assert_eq!(result, Err(AppError::PasteFailed));
         assert_eq!(calls(&log), ["snapshot", "write She went", "hide", "focus com.apple.TextEdit"]);
+    }
+
+    /// A text-only clipboard backend, like the Tauri plugin: it holds text or
+    /// nothing (an empty or non-text clipboard reads as `None`).
+    struct TextOnly {
+        log: Log,
+        held: Option<String>,
+    }
+
+    impl TextBackend for TextOnly {
+        fn text(&self) -> Option<String> {
+            self.held.clone()
+        }
+        fn put_text(&self, t: &str) {
+            note(&self.log, format!("write {t}"));
+        }
+        fn clear_text(&self) {
+            note(&self.log, "clear");
+        }
+    }
+
+    /// Runs `replace` over the text-only backend holding `held`.
+    fn run_text_only(held: Option<&str>, focus_fails: bool) -> (Result<(), AppError>, Log) {
+        let log: Log = Arc::default();
+        let clip = PluginClipboard(TextOnly { log: log.clone(), held: held.map(Into::into) });
+        let fake = Fake { log: log.clone(), focus_fails };
+        (replace("She went", &captured(true), &clip, &fake, &fake, &fake, Duration::ZERO), log)
+    }
+
+    #[test]
+    fn linux_restore_writes_the_saved_text_back() {
+        let (result, log) = run_text_only(Some("what I copied before"), false);
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            calls(&log),
+            ["write She went", "hide", "focus com.apple.TextEdit", "paste", "write what I copied before"]
+        );
+    }
+
+    #[test]
+    fn linux_restore_clears_when_the_clipboard_held_no_text() {
+        let (result, log) = run_text_only(None, false);
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls(&log), ["write She went", "hide", "focus com.apple.TextEdit", "paste", "clear"]);
+    }
+
+    #[test]
+    fn linux_failed_focus_neither_restores_nor_clears() {
+        for held in [Some("what I copied before"), None] {
+            let (result, log) = run_text_only(held, true);
+            assert_eq!(result, Err(AppError::PasteFailed));
+            assert_eq!(calls(&log), ["write She went", "hide", "focus com.apple.TextEdit"]);
+        }
     }
 }
