@@ -4,7 +4,7 @@ use crate::ai_client;
 use crate::capture::MAX_CHARS;
 use crate::history::{HistoryEntry, HistoryState, HistorySummary};
 use crate::settings::{Settings, SettingsStore, SettingsView};
-use crate::hotkey::{register_hotkey, run_exclusive, PanelState, TauriUi, Ui, CHECK_IN_FLIGHT};
+use crate::hotkey::{hide_panel_window, register_hotkey, run_exclusive, PanelState, TauriUi, Ui, CHECK_IN_FLIGHT};
 use crate::replace::{replace, PanelUi, PASTE_WAIT};
 use crate::types::{AppError, Captured, CheckResult};
 use tauri::{AppHandle, Manager, State};
@@ -158,7 +158,7 @@ pub fn open_accessibility_settings() -> Result<(), AppError> {
 #[tauri::command]
 pub fn hide_panel(app: AppHandle) {
     if let Some(w) = app.get_webview_window("panel") {
-        let _ = w.hide();
+        hide_panel_window(&w);
     }
 }
 
@@ -173,7 +173,7 @@ pub fn copy_text(app: AppHandle, text: String) -> Result<(), AppError> {
 impl PanelUi for TauriUi<'_> {
     fn hide_panel(&self) {
         if let Some(w) = self.0.get_webview_window("panel") {
-            let _ = w.hide();
+            hide_panel_window(&w);
         }
     }
 }

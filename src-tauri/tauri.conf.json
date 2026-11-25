@@ -21,7 +21,9 @@
         "visible": false,
         "alwaysOnTop": true,
         "decorations": false,
-        "resizable": false
+        "resizable": true,
+        "minWidth": 400,
+        "minHeight": 300
       },
       {
         "label": "history",

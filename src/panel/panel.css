@@ -17,7 +17,22 @@
   }
 }
 
-body { margin: 0; padding: 14px; }
+body { margin: 0; padding: 0; overflow: hidden; }
+#app { display: flex; flex-direction: column; height: 100vh; }
+#grab {
+  flex: none;
+  height: 20px;
+  cursor: grab;
+  background: var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* pointer-events: none so a press on the grip lands on #grab, the drag region. */
+.grip { width: 36px; height: 4px; border-radius: 2px; background: var(--muted); opacity: 0.6; pointer-events: none; }
+#content { flex: 1; min-height: 0; overflow-y: auto; padding: 14px; }
 #input { box-sizing: border-box; width: 100%; padding: 8px; font: inherit; resize: vertical; }
 .buttons { margin: 8px 0; }
 button { font: inherit; cursor: pointer; }
