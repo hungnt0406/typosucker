@@ -396,6 +396,27 @@ describe("stylesheet", () => {
   });
 });
 
+describe("grab bar and layout", () => {
+  it("puts a drag-region grab bar first, and the panel content after it", async () => {
+    const root = await mount();
+    const grab = root.firstElementChild as HTMLElement;
+    expect(grab.id).toBe("grab");
+    expect(grab.hasAttribute("data-tauri-drag-region")).toBe(true);
+    expect(grab.getAttribute("aria-hidden")).toBe("true");
+    const content = $(root, "#content");
+    for (const id of ["input", "check", "notice", "loading", "error", "result"]) {
+      expect(content.querySelector(`#${id}`)).not.toBeNull();
+      expect(grab.querySelector(`#${id}`)).toBeNull();
+    }
+  });
+
+  it("keeps the grab bar fixed and scrolls the content", () => {
+    expect(panelCss).toMatch(/#grab\s*{[^}]*height:\s*20px/);
+    expect(panelCss).toMatch(/#content\s*{[^}]*overflow(-y)?:\s*auto/);
+    expect(panelCss).toMatch(/#app\s*{[^}]*height:\s*100vh/);
+  });
+});
+
 describe("errors", () => {
   const cases: Array<[AppError, string, { retry: boolean; settings: boolean }]> = [
     [{ kind: "Unreachable", message: "m", url: settings.base_url }, "Cannot reach http://localhost:8317/v1", { retry: true, settings: false }],

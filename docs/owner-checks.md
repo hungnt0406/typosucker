@@ -39,6 +39,15 @@ once after the final review.
     Wayland"), select text, press it: the panel opens with the text.
   - Build the AppImage and `.deb`: `npm run build`; both are in
     `src-tauri/target/release/bundle/`.
+- [ ] **7. Move and resize the panel.** Press the hotkey. Drag the grey bar at
+  the top: the panel follows the mouse. Drag inside the text box and over the
+  result text: text is selected and the panel does not move. Drag each edge
+  and the bottom-right corner: the panel resizes, cannot go below 400 × 300,
+  and a long result scrolls with the bar still at the top. Press Esc, press
+  the hotkey: same place and size. Repeat with click-outside and Copy (10
+  reopenings in all, SC-002). Quit from the tray, start the app, press the
+  hotkey: centred at 640 × 720 (SC-003). With a second monitor: move the
+  panel there, unplug it, press the hotkey: centred on the remaining screen.
 
 ## Agent run, 2026-11-24 (task 9)
 
