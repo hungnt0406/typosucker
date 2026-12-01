@@ -297,10 +297,91 @@ async fn total_limit_times_out_with_the_total_message() {
     assert_eq!(e.to_string(), "No complete answer after 90 seconds");
 }
 
+/// Reads one HTTP request (headers and body) from `sock`.
+fn read_request(sock: &mut std::net::TcpStream) {
+    use std::io::Read;
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = sock.read(&mut buf).unwrap();
+        got.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&got).to_string();
+        if let Some(end) = text.find("\r\n\r\n") {
+            let len = text[..end].to_lowercase().split("content-length:").nth(1)
+                .and_then(|r| r.lines().next()).and_then(|l| l.trim().parse::<usize>().ok()).unwrap_or(0);
+            if got.len() >= end + 4 + len { break; }
+        }
+    }
+}
+
+/// A server that answers `status` with `body` in 30-byte chunks, `gap` apart.
+/// With `stall`, it stops after the first chunk and holds the connection open.
+fn progressive_server(status: u16, content_type: &str, body: &str, gap: Duration, stall: bool) -> String {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (content_type, body) = (content_type.to_string(), body.as_bytes().to_vec());
+    std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        read_request(&mut sock);
+        write!(sock, "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ntransfer-encoding: chunked\r\n\r\n").unwrap();
+        for (i, piece) in body.chunks(30).enumerate() {
+            if i > 0 {
+                if stall { std::thread::sleep(Duration::from_secs(3)); return; }
+                std::thread::sleep(gap);
+            }
+            write!(sock, "{:x}\r\n", piece.len()).unwrap();
+            sock.write_all(piece).unwrap();
+            write!(sock, "\r\n").unwrap();
+            sock.flush().unwrap();
+        }
+        write!(sock, "0\r\n\r\n").unwrap();
+    });
+    base
+}
+
+fn idle_cfg(base: &str, idle_ms: u64) -> AiConfig {
+    AiConfig { idle_timeout: Duration::from_millis(idle_ms), total_timeout: Duration::from_secs(5), ..cfg(base, None) }
+}
+
+// The whole body takes far longer than the idle limit, but bytes keep arriving.
+#[tokio::test]
+async fn a_slow_but_steady_json_body_is_not_an_idle_timeout() {
+    let body = json!({"choices": [{"message": {"content": valid_answer()}}]}).to_string();
+    let base = progressive_server(200, "application/json", &body, Duration::from_millis(50), false);
+    let r = check(&idle_cfg(&base, 180), TEXT, CancellationToken::new(), &|_| {}).await;
+    assert_eq!(r.unwrap().corrected, "She went to school");
+}
+
+#[tokio::test]
+async fn a_slow_but_steady_error_body_is_still_mapped() {
+    let message = format!("overloaded: {}", "x".repeat(300));
+    let body = json!({"error": {"message": message}}).to_string();
+    let base = progressive_server(500, "application/json", &body, Duration::from_millis(50), false);
+    let r = check(&idle_cfg(&base, 180), TEXT, CancellationToken::new(), &|_| {}).await;
+    assert_eq!(r, Err(AppError::Server { status: 500, message }));
+}
+
+#[tokio::test]
+async fn a_stalled_json_body_is_an_idle_timeout() {
+    let body = json!({"choices": [{"message": {"content": valid_answer()}}]}).to_string();
+    let base = progressive_server(200, "application/json", &body, Duration::ZERO, true);
+    let r = check(&idle_cfg(&base, 200), TEXT, CancellationToken::new(), &|_| {}).await;
+    assert_eq!(r, Err(AppError::Timeout { idle: true }));
+}
+
+#[tokio::test]
+async fn a_stalled_error_body_is_an_idle_timeout() {
+    let body = json!({"error": {"message": "x".repeat(100)}}).to_string();
+    let base = progressive_server(500, "application/json", &body, Duration::ZERO, true);
+    let r = check(&idle_cfg(&base, 200), TEXT, CancellationToken::new(), &|_| {}).await;
+    assert_eq!(r, Err(AppError::Timeout { idle: true }));
+}
+
 /// A server that starts an event stream with `pieces`, then drops the connection
 /// without ending the chunked body.
 fn dropping_server(pieces: &[&str]) -> (String, std::thread::JoinHandle<()>) {
-    use std::io::{Read, Write};
+    use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut sse_body = String::new();
@@ -309,18 +390,7 @@ fn dropping_server(pieces: &[&str]) -> (String, std::thread::JoinHandle<()>) {
     }
     let h = std::thread::spawn(move || {
         let (mut sock, _) = listener.accept().unwrap();
-        let mut got = Vec::new();
-        let mut buf = [0u8; 4096];
-        loop {
-            let n = sock.read(&mut buf).unwrap();
-            got.extend_from_slice(&buf[..n]);
-            let text = String::from_utf8_lossy(&got).to_string();
-            if let Some(end) = text.find("\r\n\r\n") {
-                let len = text[..end].to_lowercase().split("content-length:").nth(1)
-                    .and_then(|r| r.lines().next()).and_then(|l| l.trim().parse::<usize>().ok()).unwrap_or(0);
-                if got.len() >= end + 4 + len { break; }
-            }
-        }
+        read_request(&mut sock);
         write!(sock, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{}\r\n", sse_body.len(), sse_body).unwrap();
         sock.flush().unwrap();
         // dropped here: no terminating 0-length chunk

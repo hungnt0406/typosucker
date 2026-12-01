@@ -80,14 +80,14 @@ async fn attempt_once(
     let mut resp = idle(cfg, request(cfg, body).send()).await?;
     let status = resp.status();
     if !status.is_success() {
-        let err_body = idle(cfg, resp.text()).await?;
+        let err_body = read_body(cfg, &mut resp).await?;
         return Err(status_error(cfg, status.as_u16(), &err_body));
     }
     let is_stream = resp.headers().get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/event-stream"));
     if !is_stream {
-        let whole = idle(cfg, resp.text()).await?;
+        let whole = read_body(cfg, &mut resp).await?;
         return parse_answer(&content(&whole)?, text, &cfg.explanation_languages);
     }
 
@@ -117,6 +117,16 @@ async fn attempt_once(
         (Err(AppError::BadAnswer), Some(e)) => Err(e),
         (r, _) => r,
     }
+}
+
+/// The whole body, with the idle limit applied to each chunk, not to the
+/// download (FR-008); the caller's total limit still bounds it.
+async fn read_body(cfg: &AiConfig, resp: &mut reqwest::Response) -> Result<String, AppError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = idle(cfg, resp.chunk()).await? {
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Sends one tiny request; `Ok` when the endpoint answers 2xx (FR-045).
