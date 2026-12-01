@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import panelCss from "../../src/panel/panel.css?raw";
-import type { AppError, Captured, CheckResult, SettingsView } from "../../src/types";
+import type { AppError, Captured, CheckResult, Part, SettingsView } from "../../src/types";
 
 vi.mock("../../src/ipc", () => ({
   getSettings: vi.fn(),
@@ -117,7 +117,7 @@ describe("opening", () => {
     await open(root);
     expect(input(root).value).toBe(TEXT);
     expect(ipc.checkText).toHaveBeenCalledTimes(1);
-    expect(ipc.checkText).toHaveBeenCalledWith(TEXT);
+    expect(ipc.checkText).toHaveBeenCalledWith(TEXT, expect.any(Function));
     expect($(root, "#loading").hidden).toBe(false);
     expect($(root, "#cancel")).toBeTruthy();
     finish(result);
@@ -183,17 +183,17 @@ describe("checking", () => {
     input(root).value = "  She go home  ";
     $(root, "#check").click();
     await flush();
-    expect(ipc.checkText).toHaveBeenLastCalledWith("She go home");
+    expect(ipc.checkText).toHaveBeenLastCalledWith("She go home", expect.any(Function));
 
     input(root).value = "Me likes it";
     input(root).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
     await flush();
-    expect(ipc.checkText).toHaveBeenLastCalledWith("Me likes it");
+    expect(ipc.checkText).toHaveBeenLastCalledWith("Me likes it", expect.any(Function));
 
     input(root).value = "Him go";
     input(root).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
     await flush();
-    expect(ipc.checkText).toHaveBeenLastCalledWith("Him go");
+    expect(ipc.checkText).toHaveBeenLastCalledWith("Him go", expect.any(Function));
     expect(ipc.checkText).toHaveBeenCalledTimes(3);
   });
 
@@ -356,7 +356,7 @@ describe("checking", () => {
       settingsReady();
       await flush();
       expect(ipc.checkText).toHaveBeenCalledTimes(1);
-      expect(ipc.checkText).toHaveBeenCalledWith("Me likes it");
+      expect(ipc.checkText).toHaveBeenCalledWith("Me likes it", expect.any(Function));
     });
   });
 
@@ -365,6 +365,116 @@ describe("checking", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(ipc.hidePanel).toHaveBeenCalledTimes(1);
     expect(root.isConnected).toBe(true);
+  });
+});
+
+describe("streaming", () => {
+  /** Starts a check that stays pending; returns the part callback and the way to finish or fail it. */
+  async function streaming() {
+    let onPart!: (p: Part) => void;
+    let finish!: (r: CheckResult) => void;
+    let fail!: (e: AppError) => void;
+    vi.mocked(ipc.checkText).mockImplementation((_t, cb) => {
+      onPart = cb!;
+      return new Promise((res, rej) => ((finish = res), (fail = rej)));
+    });
+    const root = await mount();
+    await open(root);
+    return { root, out: $(root, "#result"), part: (p: Part) => onPart(p), finish, fail };
+  }
+
+  it("shows placeholders, then each part as it arrives, then the final result", async () => {
+    const { root, out, part, finish } = await streaming();
+    expect(out.querySelectorAll(".skeleton").length).toBeGreaterThanOrEqual(4);
+    expect($(out, ".original-text").textContent).toBe(TEXT);
+    part({ kind: "language", value: "English" });
+    part({ kind: "mistake", index: 0, mistake: result.mistakes[0] });
+    expect($(out, ".mistakes li").textContent).toContain("go → went");
+    expect($(out, "mark.mistake").textContent).toBe("go");
+    expect($(out, ".suggestions .skeleton")).toBeTruthy();
+    part({ kind: "corrected", value: result.corrected });
+    expect($(out, ".corrected").textContent).toContain(result.corrected);
+    expect($(out, ".corrected .skeleton")).toBeNull();
+    finish(result);
+    await flush();
+    expect(out.querySelectorAll(".skeleton")).toHaveLength(0);
+    expect($(root, "#loading").hidden).toBe(true);
+  });
+
+  it("keeps the Mistakes placeholder until the corrected text arrives, then says none were found", async () => {
+    const { out, part } = await streaming();
+    part({ kind: "language", value: "English" });
+    expect($(out, ".mistakes .skeleton")).toBeTruthy();
+    expect($(out, ".mistakes").textContent).not.toContain("No mistakes found");
+    part({ kind: "corrected", value: TEXT });
+    expect($(out, ".mistakes .skeleton")).toBeNull();
+    expect($(out, ".mistakes").textContent).toContain("No mistakes found");
+  });
+
+  it("shows rewrites and suggestions as they arrive, by index", async () => {
+    const { out, part } = await streaming();
+    part({ kind: "style", key: "fun", value: result.styles.fun });
+    expect(out.querySelectorAll(".styles .version")).toHaveLength(1);
+    expect($(out, ".styles .skeleton")).toBeTruthy();
+    for (const key of ["casual", "elegant", "professional"] as const) part({ kind: "style", key, value: result.styles[key] });
+    expect(out.querySelectorAll(".styles .version")).toHaveLength(4);
+    expect($(out, ".styles .skeleton")).toBeNull();
+    part({ kind: "suggestion", index: 1, suggestion: result.suggestions[0] });
+    expect(out.querySelectorAll(".suggestions .suggestion")).toHaveLength(1);
+  });
+
+  it("clears shown parts on reset", async () => {
+    const { out, part } = await streaming();
+    part({ kind: "language", value: "English" });
+    part({ kind: "mistake", index: 0, mistake: result.mistakes[0] });
+    expect(out.querySelectorAll(".mistakes li")).toHaveLength(1);
+    part({ kind: "reset" });
+    expect(out.querySelectorAll(".mistakes li")).toHaveLength(0);
+    expect($(out, ".detected-language")).toBeNull();
+    expect(out.querySelectorAll(".skeleton").length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("ignores parts that arrive after Cancel", async () => {
+    const { root, out, part } = await streaming();
+    part({ kind: "language", value: "English" });
+    $(root, "#cancel").click();
+    part({ kind: "mistake", index: 0, mistake: result.mistakes[0] });
+    expect(out.querySelectorAll(".mistakes li")).toHaveLength(0);
+    expect(out.querySelectorAll(".skeleton")).toHaveLength(0);
+  });
+
+  it("ignores parts of an older check once a newer one has started", async () => {
+    const callbacks: Array<(p: Part) => void> = [];
+    vi.mocked(ipc.checkText).mockImplementation((_t, cb) => {
+      callbacks.push(cb!);
+      return new Promise(() => {});
+    });
+    const root = await mount();
+    await open(root);
+    await open(root, captured({ text: "Me likes it" }));
+    expect(callbacks).toHaveLength(2);
+    callbacks[0]({ kind: "mistake", index: 0, mistake: result.mistakes[0] });
+    expect(root.querySelectorAll("#result .mistakes li")).toHaveLength(0);
+    callbacks[1]({ kind: "mistake", index: 0, mistake: result.mistakes[0] });
+    expect(root.querySelectorAll("#result .mistakes li")).toHaveLength(1);
+  });
+
+  it("keeps shown parts and shows the error when the stream fails", async () => {
+    const { root, out, part, fail } = await streaming();
+    part({ kind: "corrected", value: result.corrected });
+    fail({ kind: "Timeout", message: "No answer for 20 seconds" });
+    await flush();
+    expect($(root, "#error").textContent).toContain("No answer for 20 seconds");
+    expect($(out, ".corrected").textContent).toContain(result.corrected);
+    expect(out.querySelectorAll(".skeleton")).toHaveLength(0);
+    expect($(root, "#loading").hidden).toBe(true);
+  });
+
+  it("shows no placeholders after an error when no part arrived", async () => {
+    const { out, fail } = await streaming();
+    fail({ kind: "Unreachable", message: "m", url: "u" });
+    await flush();
+    expect(out.children).toHaveLength(0);
   });
 });
 
@@ -450,7 +560,7 @@ describe("errors", () => {
     $(root, "#error button.retry").click();
     await flush();
     expect(ipc.checkText).toHaveBeenCalledTimes(2);
-    expect(ipc.checkText).toHaveBeenLastCalledWith(TEXT);
+    expect(ipc.checkText).toHaveBeenLastCalledWith(TEXT, expect.any(Function));
     expect($(root, "#error").textContent).toBe("");
 
     vi.mocked(ipc.checkText).mockRejectedValueOnce({ kind: "Unauthorized", message: "m" });

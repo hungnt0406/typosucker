@@ -1,6 +1,6 @@
 import { segments } from "./highlight";
 import { STYLE_KEYS } from "../types";
-import type { CheckResult } from "../types";
+import type { CheckResult, Mistake, Part, StyleKey, Styles, Suggestion } from "../types";
 
 export interface RenderOptions {
   allowReplace: boolean;
@@ -68,7 +68,48 @@ function link(a: HTMLElement, b: HTMLElement | undefined) {
   a.addEventListener("click", () => b.scrollIntoView?.({ block: "nearest" }));
 }
 
-export function renderResult(container: HTMLElement, result: CheckResult, opts: RenderOptions): void {
+/** What has arrived of a streamed answer. Arrays are indexed by the part's `index`; gaps are `undefined`. */
+export interface PartialResult {
+  detected_language?: string;
+  mistakes: (Mistake | undefined)[];
+  corrected?: string;
+  styles: Partial<Styles>;
+  suggestions: (Suggestion | undefined)[];
+}
+
+export const emptyPartial = (): PartialResult => ({ mistakes: [], styles: {}, suggestions: [] });
+
+const withAt = <T>(list: (T | undefined)[], index: number, item: T) => {
+  const copy = [...list];
+  copy[index] = item;
+  return copy;
+};
+
+export function applyPart(p: PartialResult, part: Part): PartialResult {
+  switch (part.kind) {
+    case "language":
+      return { ...p, detected_language: part.value };
+    case "mistake":
+      return { ...p, mistakes: withAt(p.mistakes, part.index, part.mistake) };
+    case "corrected":
+      return { ...p, corrected: part.value };
+    case "style":
+      return { ...p, styles: { ...p.styles, [part.key]: part.value } };
+    case "suggestion":
+      return { ...p, suggestions: withAt(p.suggestions, part.index, part.suggestion) };
+    case "reset":
+      return emptyPartial();
+  }
+}
+
+const skeleton = () => {
+  const bar = el("div", "", "skeleton");
+  bar.setAttribute("aria-hidden", "true");
+  return bar;
+};
+
+/** One builder for both views: `done` is true for a final result, false while parts are still arriving. */
+function build(container: HTMLElement, r: PartialResult, opts: RenderOptions, done: boolean): void {
   const version = (label: string, text: string) => {
     const row = el("div", "", "version");
     row.append(el("strong", label), " ", el("span", text, "version-text"), " ");
@@ -77,9 +118,11 @@ export function renderResult(container: HTMLElement, result: CheckResult, opts: 
     return row;
   };
 
+  const found = r.mistakes.filter((m): m is Mistake => m !== undefined);
+
   const marks = new Map<number, HTMLElement>();
   const original = el("p", "", "original-text");
-  for (const seg of segments(opts.original, result.mistakes)) {
+  for (const seg of segments(opts.original, found)) {
     if (seg.mistakeIndex === null) {
       original.append(seg.text);
     } else {
@@ -89,12 +132,14 @@ export function renderResult(container: HTMLElement, result: CheckResult, opts: 
     }
   }
 
+  // Mistakes come before `corrected` in the answer, so until it arrives more may follow.
+  const mistakesDone = done || r.corrected !== undefined;
   const mistakes = el("section", "", "mistakes");
-  if (result.mistakes.length === 0) {
+  if (found.length === 0 && mistakesDone) {
     mistakes.append(el("p", "No mistakes found", "none"));
-  } else {
+  } else if (found.length > 0) {
     const list = el("ul");
-    result.mistakes.forEach((m, i) => {
+    found.forEach((m, i) => {
       const item = el("li");
       item.append(el("span", m.wrong, "wrong"), " → ", el("span", m.fix, "fix"), " ", el("span", m.category, "category"));
       item.append(...explanations(m.explanations, opts.languages));
@@ -105,26 +150,41 @@ export function renderResult(container: HTMLElement, result: CheckResult, opts: 
     });
     mistakes.append(list);
   }
+  if (!mistakesDone) mistakes.append(skeleton());
 
   const corrected = el("div", "", "corrected");
-  corrected.append(version("Corrected", result.corrected));
+  corrected.append(r.corrected === undefined ? skeleton() : version("Corrected", r.corrected));
+
   const styles = el("div", "", "styles");
-  styles.append(...STYLE_KEYS.map((k) => version(STYLE_LABELS[k], result.styles[k])));
+  const present = STYLE_KEYS.filter((k): k is StyleKey => r.styles[k] !== undefined);
+  styles.append(...present.map((k) => version(STYLE_LABELS[k], r.styles[k]!)));
+  if (present.length < STYLE_KEYS.length) styles.append(skeleton());
 
   const suggestions = el("section", "", "suggestions");
   suggestions.append(el("h3", "Suggestions"));
-  for (const s of result.suggestions) {
+  for (const s of r.suggestions) {
+    if (!s) continue;
     const tip = el("div", "", "suggestion");
     tip.append(el("strong", s.title, "title"), el("p", s.example, "example"), ...explanations(s.explanations, opts.languages));
     suggestions.append(tip);
   }
+  if (!done) suggestions.append(skeleton());
 
   container.replaceChildren(
-    el("p", `Detected language: ${result.detected_language}`, "detected-language"),
+    ...(r.detected_language === undefined ? [] : [el("p", `Detected language: ${r.detected_language}`, "detected-language")]),
     original,
     mistakes,
     corrected,
     styles,
     suggestions,
   );
+}
+
+/** Renders what has arrived; sections still missing show `.skeleton` placeholders. */
+export function renderPartial(container: HTMLElement, partial: PartialResult, opts: RenderOptions): void {
+  build(container, partial, opts, false);
+}
+
+export function renderResult(container: HTMLElement, result: CheckResult, opts: RenderOptions): void {
+  build(container, result, opts, true);
 }

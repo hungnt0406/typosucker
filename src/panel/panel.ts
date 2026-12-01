@@ -14,7 +14,7 @@ import {
 } from "../ipc";
 import { errorMessage } from "../shared/errors";
 import type { AppError, Captured } from "../types";
-import { renderResult } from "./render";
+import { applyPart, emptyPartial, renderPartial, renderResult, type PartialResult } from "./render";
 
 // A second initPanel (hot reload, tests) must not leave the first one's listeners behind.
 let previous: AbortController | undefined;
@@ -54,6 +54,7 @@ export async function initPanel(root: HTMLElement): Promise<void> {
   let captured: Captured | null = null;
   let latest = 0; // only the newest request may update the panel
   let opened = false;
+  let gotParts = false; // the running check has shown at least one part
 
   /** The message and buttons for an error, in `box`. */
   const showError = (box: HTMLElement, err: AppError, ctx: { baseUrl: string; model: string }, retry?: () => void) => {
@@ -71,31 +72,50 @@ export async function initPanel(root: HTMLElement): Promise<void> {
   /** A Copy or Replace error goes in the notice. */
   const report = (e: unknown) => showError(notice, asAppError(e), { baseUrl: "", model: "" });
 
+  /** Ends the placeholders of a check that stopped: parts already shown stay, otherwise the result clears. */
+  const settle = () => {
+    if (gotParts) result.querySelectorAll(".skeleton").forEach((n) => n.remove());
+    else result.replaceChildren();
+  };
+
   const run = async (text: string) => {
     const mine = ++latest;
     error.replaceChildren();
     result.replaceChildren();
     loading.hidden = false;
+    let partial: PartialResult = emptyPartial();
+    gotParts = false;
     let ctx = { baseUrl: "", model: "" };
     try {
       const settings = await getSettings();
       ctx = { baseUrl: settings.base_url, model: settings.model };
       if (mine !== latest) return; // cancelled or replaced while Settings loaded: send nothing
-      const answer = await checkText(text);
-      if (mine !== latest) return;
-      renderResult(result, answer, {
+      const opts = {
         allowReplace: captured?.replace_allowed ?? false,
         original: text,
         languages: settings.explanation_languages,
-        onCopy: (version) =>
+        onCopy: (version: string) =>
           copyText(version).catch((e) => {
             report(e);
             throw e; // so the button does not say "Copied"
           }),
-        onReplace: (version) => void replaceText(version).catch(report),
+        onReplace: (version: string) => {
+          if (!loading.hidden) cancel(); // Replace closes the panel: stop the check first
+          void replaceText(version).catch(report);
+        },
+      };
+      renderPartial(result, partial, opts);
+      const answer = await checkText(text, (part) => {
+        if (mine !== latest) return;
+        partial = applyPart(partial, part);
+        gotParts = part.kind !== "reset";
+        renderPartial(result, partial, opts);
       });
+      if (mine !== latest) return;
+      renderResult(result, answer, opts);
     } catch (e) {
       if (mine !== latest) return;
+      settle();
       const err = asAppError(e);
       if (err.kind !== "Cancelled") showError(error, err, ctx, () => void run(text));
     }
@@ -110,6 +130,7 @@ export async function initPanel(root: HTMLElement): Promise<void> {
   const cancel = () => {
     latest++;
     loading.hidden = true;
+    settle();
     void cancelCheck();
   };
 

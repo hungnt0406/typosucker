@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppError, Captured, CheckResult, HistoryEntry, SettingsView } from "../../src/types";
+import type { AppError, Captured, CheckResult, HistoryEntry, Part, SettingsView } from "../../src/types";
 
 vi.mock("../../src/ipc", () => ({
   getSettings: vi.fn(),
@@ -84,6 +84,7 @@ beforeEach(() => {
   vi.mocked(ipc.getSettings).mockResolvedValue(settings);
   vi.mocked(ipc.currentCapture).mockResolvedValue(null);
   vi.mocked(ipc.checkText).mockResolvedValue(result);
+  vi.mocked(ipc.cancelCheck).mockResolvedValue(undefined);
   vi.mocked(ipc.copyText).mockResolvedValue(undefined);
   vi.mocked(ipc.replaceText).mockResolvedValue(undefined);
   vi.mocked(ipc.onPanelOpen).mockImplementation(async (cb) => {
@@ -195,6 +196,42 @@ describe("Replace", () => {
     const root = await panelWithResult();
     emitNotice(pasteFailed);
     expect($(root, "#notice").textContent).toContain(PASTE_FAILED_TEXT);
+  });
+});
+
+describe("while the check is still running", () => {
+  async function pending() {
+    let onPart!: (p: Part) => void;
+    vi.mocked(ipc.checkText).mockImplementation((_t, cb) => {
+      onPart = cb!;
+      return new Promise(() => {});
+    });
+    const root = document.createElement("div");
+    document.body.replaceChildren(root);
+    await initPanel(root);
+    emitOpen(captured);
+    await flush();
+    return { root, part: (p: Part) => onPart(p) };
+  }
+
+  it("Copy on the corrected text works before the suggestions arrive", async () => {
+    const { root, part } = await pending();
+    part({ kind: "corrected", value: result.corrected });
+    $(version(root, "Corrected"), ".copy").click();
+    await flush();
+    expect(ipc.copyText).toHaveBeenCalledWith("She went to school yesterday");
+  });
+
+  it("Replace on a streamed rewrite cancels the check, then pastes", async () => {
+    const { root, part } = await pending();
+    part({ kind: "style", key: "casual", value: result.styles.casual });
+    $(version(root, "Casual"), ".replace").click();
+    await flush();
+    expect(ipc.cancelCheck).toHaveBeenCalledTimes(1);
+    expect(ipc.replaceText).toHaveBeenCalledWith("Yesterday she went to school");
+    expect(vi.mocked(ipc.cancelCheck).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(ipc.replaceText).mock.invocationCallOrder[0],
+    );
   });
 });
 
