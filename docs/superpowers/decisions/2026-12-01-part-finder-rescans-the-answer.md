@@ -21,8 +21,11 @@
   paths the plan lists (`detected_language`, `mistakes[i]`, `corrected`,
   `styles.<key>`, `suggestions[i]` with `i < 6`). Outside a part-shaped value
   it validates JSON tokens: a scalar must be a number, `true`, `false` or
-  `null` (checked with `serde_json` when the token ends), and a string escape
-  must be one of `\" \\ \/ \b \f \n \r \t` or `\u` plus four hex digits. On
+  `null` (checked with `serde_json` when the token ends); a string must hold
+  no raw control character (U+0000 to U+001F); an escape must be one of
+  `\" \\ \/ \b \f \n \r \t` or `\u` plus four hex digits; and a `\u`
+  high surrogate (D800 to DBFF) must be followed at once by a `\u` low
+  surrogate (DC00 to DFFF), which may not stand alone. On
   any syntax error before the top-level object closes (including an invalid
   scalar or escape, as in prose like `{"note": nope}`), it drops its state and
   restarts at the next `{` (the error character included), as the plan

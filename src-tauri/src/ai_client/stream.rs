@@ -71,6 +71,8 @@ fn scan(text: &str) -> Vec<(Target, &str)> {
     let mut string: Option<(usize, bool, Option<Target>, bool)> = None;
     let mut escaped = false;
     let mut hex_left = 0u8; // hex digits still owed by a strict `\u` escape
+    let mut hex_val = 0u32; // value of the `\u` escape being read
+    let mut high = false; // a strict string just had a high surrogate: a low one must follow
     let mut scalar: Option<(usize, bool)> = None; // (start, strict)
 
     macro_rules! close_value {
@@ -89,6 +91,7 @@ fn scan(text: &str) -> Vec<(Target, &str)> {
             string = None;
             escaped = false;
             hex_left = 0;
+            high = false;
             scalar = None;
             if $c == '{' {
                 stack.push(new_frame(true, $i, None));
@@ -102,17 +105,35 @@ fn scan(text: &str) -> Vec<(Target, &str)> {
                 escaped = false;
                 if strict {
                     match c {
+                        'u' => {
+                            hex_left = 4;
+                            hex_val = 0;
+                        }
+                        _ if high => recover!(c, i),
                         '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => {}
-                        'u' => hex_left = 4,
                         _ => recover!(c, i),
                     }
                 }
             } else if hex_left > 0 {
-                if c.is_ascii_hexdigit() {
+                if let Some(d) = c.to_digit(16) {
                     hex_left -= 1;
+                    hex_val = hex_val * 16 + d;
+                    if hex_left == 0 {
+                        // serde_json rejects an unpaired surrogate: a high one must be followed by a low one.
+                        match (high, hex_val) {
+                            (true, 0xDC00..=0xDFFF) => high = false,
+                            (false, 0xD800..=0xDBFF) => high = true,
+                            (false, 0xDC00..=0xDFFF) | (true, _) => recover!(c, i),
+                            _ => {}
+                        }
+                    }
                 } else {
                     recover!(c, i);
                 }
+            } else if strict && high && c != '\\' {
+                recover!(c, i);
+            } else if strict && c < ' ' {
+                recover!(c, i); // raw control characters are not allowed in a JSON string
             } else if c == '\\' {
                 escaped = true;
             } else if c == '"' {
@@ -445,6 +466,28 @@ mod tests {
         assert_parts_at_every_split(&format!(r#"Here {{"note": "\q"}} then {REAL}"#), &real_parts());
         assert_parts_at_every_split(&format!(r#"Here {{"note": "\u12G4"}} then {REAL}"#), &real_parts());
         assert_parts_at_every_split(&format!(r#"Here {{"\q": 1}} then {REAL}"#), &real_parts());
+    }
+
+    #[test]
+    fn prose_braces_with_a_raw_control_character_in_a_string_are_skipped() {
+        assert_parts_at_every_split(&format!("Here {{\"note\": \"line\nbreak\"}} then {REAL}"), &real_parts());
+        assert_parts_at_every_split(&format!("Here {{\"note\": \"tab\there\"}} then {REAL}"), &real_parts());
+        assert_parts_at_every_split(&format!("Here {{\"no\nte\": 1}} then {REAL}"), &real_parts());
+    }
+
+    #[test]
+    fn prose_braces_with_an_unpaired_surrogate_escape_are_skipped() {
+        for bad in [r"\uD800", r"\uDC00", r"\uD800x", r"\uD800\n", r"\uD800\u0041", r"\uD800\uD800", r"\uDC00\uD800"] {
+            assert_parts_at_every_split(&format!(r#"Here {{"note": "{bad}"}} then {REAL}"#), &real_parts());
+        }
+    }
+
+    #[test]
+    fn escaped_controls_and_paired_surrogates_in_prose_strings_are_kept() {
+        let head = r#"{"s": "a\nb\tc\u0000\u001f \uD83D\uDE00 \uD83d\ude00 \u00e9", "detected_language":"English","#;
+        let mut f = PartFinder::new(TEXT);
+        assert_eq!(f.push(head), [Part::Language { value: "English".into() }]);
+        assert_parts_at_every_split(&format!(r#"{head}"corrected":"real"}}"#), &real_parts());
     }
 
     #[test]
