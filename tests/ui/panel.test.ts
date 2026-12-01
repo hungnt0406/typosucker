@@ -484,6 +484,40 @@ describe("streaming", () => {
     expect($(root, "#loading").hidden).toBe(true);
   });
 
+  describe("switching to a rewrite that never arrived", () => {
+    const tabNamed = (out: HTMLElement, label: string) =>
+      [...out.querySelectorAll<HTMLElement>("[role=tab]")].find((t) => t.textContent === label)!;
+
+    it("still shows a placeholder while the check is pending (control)", async () => {
+      const { out, part } = await streaming();
+      part({ kind: "corrected", value: result.corrected });
+      part({ kind: "style", key: "casual", value: result.styles.casual });
+      tabNamed(out, "Fun").click();
+      expect(out.querySelectorAll(".styles .skeleton")).toHaveLength(1);
+    });
+
+    it("makes no placeholder after the stream failed, and keeps received rewrites", async () => {
+      const { out, part, fail } = await streaming();
+      part({ kind: "corrected", value: result.corrected });
+      part({ kind: "style", key: "casual", value: result.styles.casual });
+      fail({ kind: "Timeout", message: "No answer for 20 seconds" });
+      await flush();
+      tabNamed(out, "Fun").click();
+      expect(out.querySelectorAll(".skeleton")).toHaveLength(0);
+      expect(tabNamed(out, "Fun").getAttribute("aria-selected")).toBe("true");
+      tabNamed(out, "Casual").click();
+      expect($(out, ".styles .version").textContent).toContain(result.styles.casual);
+    });
+
+    it("makes no placeholder after Cancel", async () => {
+      const { root, out, part } = await streaming();
+      part({ kind: "corrected", value: result.corrected });
+      $(root, "#cancel").click();
+      tabNamed(out, "Fun").click();
+      expect(out.querySelectorAll(".skeleton")).toHaveLength(0);
+    });
+  });
+
   it("shows no placeholders after an error when no part arrived", async () => {
     const { out, fail } = await streaming();
     fail({ kind: "Unreachable", message: "m", url: "u" });

@@ -15,6 +15,8 @@ export interface RenderOptions {
   copyFeedback?: CopyFeedback;
   /** Keeps the selected rewrite tab across re-renders of one check. Pass a new object per check. Default: Casual each time. */
   tabState?: { selected: StyleKey };
+  /** True once the check has stopped (error or Cancel): a rewrite that has not arrived never will, so no placeholder. Read on each tab switch. */
+  stopped?: () => boolean;
 }
 
 /** Per version key: what was copied, when "Copied" ends, and the button that shows it now. */
@@ -198,7 +200,7 @@ function build(container: HTMLElement, r: PartialResult, opts: RenderOptions, do
     corrected.append(row);
   }
 
-  const styles = stylesSection(r.styles, tabState, versionParts);
+  const styles = stylesSection(r.styles, tabState, versionParts, opts.stopped ?? (() => false));
 
   const suggestions = el("section", "", "suggestions");
   suggestions.append(el("h3", "Suggestions", "label"));
@@ -224,6 +226,7 @@ function stylesSection(
   texts: Partial<Styles>,
   state: { selected: StyleKey },
   versionParts: (key: string, label: string, text: string) => HTMLElement[],
+  stopped: () => boolean,
 ): HTMLElement {
   const section = el("section", "", "styles");
   section.append(el("h3", "Rewrites", "label"));
@@ -256,7 +259,9 @@ function stylesSection(
     panel.setAttribute("aria-labelledby", `rewrite-tab-${key}`);
     const text = texts[key];
     panel.className = text === undefined ? "" : "version";
-    panel.replaceChildren(...(text === undefined ? [skeleton()] : versionParts(key, STYLE_LABELS[key], text)));
+    panel.replaceChildren(
+      ...(text !== undefined ? versionParts(key, STYLE_LABELS[key], text) : stopped() ? [] : [skeleton()]),
+    );
     if (focus) tabs.get(key)!.focus();
   }
 

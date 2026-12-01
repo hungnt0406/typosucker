@@ -56,6 +56,7 @@ export async function initPanel(root: HTMLElement): Promise<void> {
   let latest = 0; // only the newest request may update the panel
   let opened = false;
   let gotParts = false; // the running check has shown at least one part
+  let stopped = false; // the latest check has failed or been cancelled
 
   /** The message and buttons for an error, in `box`. */
   const showError = (box: HTMLElement, err: AppError, ctx: { baseUrl: string; model: string }, retry?: () => void) => {
@@ -75,6 +76,7 @@ export async function initPanel(root: HTMLElement): Promise<void> {
 
   /** Ends the placeholders of a check that stopped: parts already shown stay, otherwise the result clears. */
   const settle = () => {
+    stopped = true; // a rewrite tab opened later must not make a new placeholder
     if (gotParts) result.querySelectorAll(".skeleton").forEach((n) => n.remove());
     else result.replaceChildren();
   };
@@ -86,6 +88,7 @@ export async function initPanel(root: HTMLElement): Promise<void> {
     loading.hidden = false;
     let partial: PartialResult = emptyPartial();
     gotParts = false;
+    stopped = false;
     let ctx = { baseUrl: "", model: "" };
     try {
       const settings = await getSettings();
@@ -94,6 +97,7 @@ export async function initPanel(root: HTMLElement): Promise<void> {
       const opts = {
         allowReplace: captured?.replace_allowed ?? false,
         original: text,
+        stopped: () => stopped,
         languages: settings.explanation_languages,
         copyFeedback: new Map(), // per check: "Copied" survives parts and the final render, not a new check
         tabState: { selected: "casual" } as { selected: StyleKey }, // per check: the picked rewrite tab survives parts too
