@@ -164,7 +164,8 @@ fn scan(text: &str) -> Vec<(Target, &str)> {
             }
             close_value!();
         }
-        if c.is_whitespace() {
+        // Only JSON's four whitespace characters; anything else (U+00A0, U+000B, U+000C...) is a syntax error.
+        if matches!(c, ' ' | '\t' | '\n' | '\r') {
             continue;
         }
 
@@ -480,6 +481,23 @@ mod tests {
         for bad in [r"\uD800", r"\uDC00", r"\uD800x", r"\uD800\n", r"\uD800\u0041", r"\uD800\uD800", r"\uDC00\uD800"] {
             assert_parts_at_every_split(&format!(r#"Here {{"note": "{bad}"}} then {REAL}"#), &real_parts());
         }
+    }
+
+    #[test]
+    fn prose_braces_with_non_json_whitespace_are_skipped() {
+        for ws in ['\u{a0}', '\u{b}', '\u{c}'] {
+            assert_parts_at_every_split(&format!("Here {{{ws}\"note\": 1}} then {REAL}"), &real_parts());
+            assert_parts_at_every_split(&format!("Here {{\"note\"{ws}: 1}} then {REAL}"), &real_parts());
+            assert_parts_at_every_split(&format!("Here {{\"note\": 1{ws}}} then {REAL}"), &real_parts());
+            assert_parts_at_every_split(&format!("Here {{\"note\": [1,{ws}2]}} then {REAL}"), &real_parts());
+        }
+    }
+
+    #[test]
+    fn json_whitespace_between_tokens_is_kept() {
+        let a = "{ \t\r\n\"detected_language\" \t: \r\n\"English\" ,\n\"corrected\"\t:\t\"real\"\r\n}";
+        assert_parts_at_every_split(a, &real_parts());
+        assert_parts_at_every_split(&format!("Here\u{a0}is\u{b}it\u{c}{a}"), &real_parts());
     }
 
     #[test]

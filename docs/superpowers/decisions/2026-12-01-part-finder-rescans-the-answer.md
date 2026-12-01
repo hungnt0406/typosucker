@@ -25,7 +25,9 @@
   no raw control character (U+0000 to U+001F); an escape must be one of
   `\" \\ \/ \b \f \n \r \t` or `\u` plus four hex digits; and a `\u`
   high surrogate (D800 to DBFF) must be followed at once by a `\u` low
-  surrogate (DC00 to DFFF), which may not stand alone. On
+  surrogate (DC00 to DFFF), which may not stand alone. Between tokens only
+  JSON's four whitespace characters (space, tab, LF, CR) are skipped; any
+  other character, such as U+00A0, U+000B or U+000C, is a syntax error. On
   any syntax error before the top-level object closes (including an invalid
   scalar or escape, as in prose like `{"note": nope}`), it drops its state and
   restarts at the next `{` (the error character included), as the plan
