@@ -160,10 +160,13 @@ Settings at it (any model name, any key):
 
 ```sh
 node scripts/fake-ai.mjs 8318      # http://localhost:8318/v1
+node scripts/fake-ai.mjs 8318 --delay 250   # streams the answer, 250 ms per piece
 ```
 
 It always answers with the same result, written for the text
-`She go to school yesterday`.
+`She go to school yesterday`. When a request asks for a stream
+(`"stream": true`, as checks do) it answers with an event stream: the answer in
+about 40 pieces, `--delay` milliseconds apart.
 
 The checks that need a real selection, the hotkey or another app are listed in
 [`docs/owner-checks.md`](docs/owner-checks.md).

@@ -31,6 +31,15 @@ export interface CheckResult {
   suggestions: Suggestion[];
 }
 
+/** One complete part of a streamed answer (mirror of `ai_client::Part`). */
+export type Part =
+  | { kind: "language"; value: string }
+  | { kind: "mistake"; index: number; mistake: Mistake }
+  | { kind: "corrected"; value: string }
+  | { kind: "style"; key: StyleKey; value: string }
+  | { kind: "suggestion"; index: number; suggestion: Suggestion }
+  | { kind: "reset" };
+
 export interface SourceApp {
   id: string;
   name: string;

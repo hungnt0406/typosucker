@@ -1,12 +1,13 @@
 //! Tauri commands: the only entry points the UI calls.
 
-use crate::ai_client;
+use crate::ai_client::{self, Part};
 use crate::capture::MAX_CHARS;
 use crate::history::{HistoryEntry, HistoryState, HistorySummary};
 use crate::settings::{Settings, SettingsStore, SettingsView};
 use crate::hotkey::{hide_panel_window, register_hotkey, run_exclusive, PanelState, TauriUi, Ui, CHECK_IN_FLIGHT};
 use crate::replace::{replace, PanelUi, PASTE_WAIT};
 use crate::types::{AppError, Captured, CheckResult};
+use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
@@ -92,6 +93,7 @@ pub async fn run_check_text(
     history: &HistoryState,
     panel: &PanelState,
     text: &str,
+    on_part: &(dyn Fn(Part) + Send + Sync),
 ) -> Result<CheckResult, AppError> {
     let text = text.trim();
     let config = settings.load();
@@ -102,7 +104,7 @@ pub async fn run_check_text(
 
     let (id, cancel) = panel.begin_request();
     let _running = RunningRequest(panel, id);
-    let result = ai_client::check(&cfg, text, cancel, &|_| {}).await?;
+    let result = ai_client::check(&cfg, text, cancel, on_part).await?;
 
     // A history problem never fails a check that worked.
     if config.save_history {
@@ -120,8 +122,13 @@ pub async fn check_text(
     history: State<'_, HistoryState>,
     panel: State<'_, PanelState>,
     text: String,
+    on_part: Channel<Part>,
 ) -> Result<CheckResult, AppError> {
-    run_check_text(&settings, &history, &panel, &text).await
+    // A closed channel (panel gone) is not an error: the check goes on.
+    run_check_text(&settings, &history, &panel, &text, &|p| {
+        let _ = on_part.send(p);
+    })
+    .await
 }
 
 #[tauri::command]
@@ -252,6 +259,24 @@ mod tests {
         s
     }
 
+    /// Like `server`, but the answer comes as an event stream in 3 pieces.
+    async fn sse_server(delay: Duration) -> MockServer {
+        let s = MockServer::start().await;
+        let a = answer();
+        let (i, j) = (a.len() / 3, 2 * a.len() / 3);
+        let mut body = String::new();
+        for p in [&a[..i], &a[i..j], &a[j..]] {
+            body += &format!("data: {}\n\n", json!({"choices": [{"delta": {"content": p}}]}));
+        }
+        body += "data: [DONE]\n\n";
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream").set_delay(delay))
+            .mount(&s)
+            .await;
+        s
+    }
+
     struct Fixture {
         _dir: TempDir, // keeps the files alive
         settings: SettingsStore,
@@ -271,7 +296,12 @@ mod tests {
 
     impl Fixture {
         async fn check(&self, text: &str) -> Result<CheckResult, AppError> {
-            run_check_text(&self.settings, &self.history, &self.panel, text).await
+            run_check_text(&self.settings, &self.history, &self.panel, text, &|_| {}).await
+        }
+        async fn check_with_parts(&self, text: &str) -> (Result<CheckResult, AppError>, Vec<Part>) {
+            let parts = std::sync::Mutex::new(vec![]);
+            let r = run_check_text(&self.settings, &self.history, &self.panel, text, &|p| parts.lock().unwrap().push(p)).await;
+            (r, parts.into_inner().unwrap())
         }
         fn rows(&self) -> usize {
             self.history.store().unwrap().list(None).unwrap().len()
@@ -292,6 +322,28 @@ mod tests {
         assert_eq!(saved.result, result);
         let body: Value = s.received_requests().await.unwrap()[0].body_json().unwrap();
         assert_eq!(body["messages"][1]["content"], "She go to school");
+    }
+
+    #[tokio::test]
+    async fn streamed_check_forwards_parts_and_saves_only_the_final_result() {
+        let s = sse_server(Duration::ZERO).await;
+        let f = fixture(&s.uri(), true);
+        let (r, parts) = f.check_with_parts("She go to school").await;
+        assert!(r.is_ok(), "{r:?}");
+        assert!(!parts.is_empty());
+        assert_eq!(f.rows(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_stream_saves_nothing() {
+        let s = sse_server(Duration::from_secs(5)).await;
+        let f = fixture(&s.uri(), true);
+        let (r, _) = tokio::join!(f.check_with_parts("She go"), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            f.panel.cancel_request();
+        });
+        assert_eq!(r.0, Err(AppError::Cancelled));
+        assert_eq!(f.rows(), 0);
     }
 
     #[tokio::test]
