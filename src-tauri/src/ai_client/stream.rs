@@ -66,9 +66,12 @@ enum State {
 fn scan(text: &str) -> Vec<(Target, &str)> {
     let mut found = vec![];
     let mut stack: Vec<Frame> = vec![];
-    let mut string: Option<(usize, bool, Option<Target>)> = None; // (start, is_key, target)
+    // (start, is_key, target, strict). Strict values (outside any part-shaped value) must be
+    // valid JSON, or the candidate is dropped; inside a part, serde decides and skips the part.
+    let mut string: Option<(usize, bool, Option<Target>, bool)> = None;
     let mut escaped = false;
-    let mut scalar = false;
+    let mut hex_left = 0u8; // hex digits still owed by a strict `\u` escape
+    let mut scalar: Option<(usize, bool)> = None; // (start, strict)
 
     macro_rules! close_value {
         () => {
@@ -78,11 +81,38 @@ fn scan(text: &str) -> Vec<(Target, &str)> {
             }
         };
     }
+    // A syntax error drops the partial object; scanning goes on at the next `{`
+    // (this very character, if it is one).
+    macro_rules! recover {
+        ($c:expr, $i:expr) => {{
+            stack.clear();
+            string = None;
+            escaped = false;
+            hex_left = 0;
+            scalar = None;
+            if $c == '{' {
+                stack.push(new_frame(true, $i, None));
+            }
+        }};
+    }
 
     for (i, c) in text.char_indices() {
-        if let Some((start, is_key, target)) = string {
+        if let Some((start, is_key, target, strict)) = string {
             if escaped {
                 escaped = false;
+                if strict {
+                    match c {
+                        '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => {}
+                        'u' => hex_left = 4,
+                        _ => recover!(c, i),
+                    }
+                }
+            } else if hex_left > 0 {
+                if c.is_ascii_hexdigit() {
+                    hex_left -= 1;
+                } else {
+                    recover!(c, i);
+                }
             } else if c == '\\' {
                 escaped = true;
             } else if c == '"' {
@@ -101,11 +131,16 @@ fn scan(text: &str) -> Vec<(Target, &str)> {
             }
             continue;
         }
-        if scalar {
+        if let Some((start, strict)) = scalar {
             if c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.') {
                 continue;
             }
-            scalar = false;
+            scalar = None;
+            // A scalar token is a number, `true`, `false` or `null`; `Value` parses exactly those here.
+            if strict && serde_json::from_str::<serde_json::Value>(&text[start..i]).is_err() {
+                recover!(c, i);
+                continue;
+            }
             close_value!();
         }
         if c.is_whitespace() {
@@ -120,7 +155,7 @@ fn scan(text: &str) -> Vec<(Target, &str)> {
         };
         let ok = match (top.is_obj, top.state, c) {
             (true, State::KeyOrEnd | State::Key, '"') => {
-                string = Some((i, true, None));
+                string = Some((i, true, None, !in_part(&stack)));
                 true
             }
             (true, State::KeyOrEnd, '}') | (true, State::CommaOrEnd, '}') | (false, State::ValueOrEnd | State::CommaOrEnd, ']') => {
@@ -150,7 +185,7 @@ fn scan(text: &str) -> Vec<(Target, &str)> {
                 let target = target_for(&stack).filter(|t| t.accepts(c));
                 match c {
                     '"' => {
-                        string = Some((i, false, target));
+                        string = Some((i, false, target, target.is_none() && !in_part(&stack)));
                         true
                     }
                     '{' | '[' => {
@@ -158,7 +193,7 @@ fn scan(text: &str) -> Vec<(Target, &str)> {
                         true
                     }
                     c if c.is_ascii_alphanumeric() || c == '-' => {
-                        scalar = true;
+                        scalar = Some((i, !in_part(&stack)));
                         true
                     }
                     _ => false,
@@ -167,17 +202,15 @@ fn scan(text: &str) -> Vec<(Target, &str)> {
             _ => false,
         };
         if !ok {
-            // A syntax error drops the partial object; scanning goes on at the next `{`
-            // (this very character, if it is one).
-            stack.clear();
-            string = None;
-            scalar = false;
-            if c == '{' {
-                stack.push(new_frame(true, i, None));
-            }
+            recover!(c, i);
         }
     }
     found
+}
+
+/// Whether the scanner is inside a value that becomes a part.
+fn in_part(stack: &[Frame]) -> bool {
+    stack.iter().any(|f| f.target.is_some())
 }
 
 fn new_frame(is_obj: bool, start: usize, target: Option<Target>) -> Frame {
@@ -377,6 +410,57 @@ mod tests {
         let parts = PartFinder::new(TEXT).push(&format!("Here you go {{not json\n```json\n{}\n```", answer()));
         // the first `{` is in prose: the finder must start at the `{` that opens a valid object.
         assert!(kinds(&parts).contains(&"corrected".to_string()));
+    }
+
+    const REAL: &str = r#"{"detected_language":"English","corrected":"real"}"#;
+
+    fn real_parts() -> Vec<Part> {
+        vec![Part::Language { value: "English".into() }, Part::Corrected { value: "real".into() }]
+    }
+
+    /// Whole, split at every byte, and one character at a time must all give `expected`.
+    fn assert_parts_at_every_split(text: &str, expected: &[Part]) {
+        assert_eq!(PartFinder::new(TEXT).push(text), expected, "whole");
+        for cut in 1..text.len() {
+            if !text.is_char_boundary(cut) { continue; }
+            let mut f = PartFinder::new(TEXT);
+            let mut got = f.push(&text[..cut]);
+            got.extend(f.push(&text[cut..]));
+            assert_eq!(got, expected, "cut at {cut}");
+        }
+        let mut f = PartFinder::new(TEXT);
+        let got: Vec<Part> = text.chars().flat_map(|c| f.push(&c.to_string())).collect();
+        assert_eq!(got, expected, "one character at a time");
+    }
+
+    #[test]
+    fn prose_braces_with_an_invalid_scalar_are_skipped() {
+        assert_parts_at_every_split(&format!(r#"Here {{"note": nope}} then {REAL}"#), &real_parts());
+        assert_parts_at_every_split(&format!(r#"Here {{"note": 01}} then {REAL}"#), &real_parts());
+        assert_parts_at_every_split(&format!(r#"Here {{"note": [1, tru]}} then {REAL}"#), &real_parts());
+    }
+
+    #[test]
+    fn prose_braces_with_an_invalid_escape_are_skipped() {
+        assert_parts_at_every_split(&format!(r#"Here {{"note": "\q"}} then {REAL}"#), &real_parts());
+        assert_parts_at_every_split(&format!(r#"Here {{"note": "\u12G4"}} then {REAL}"#), &real_parts());
+        assert_parts_at_every_split(&format!(r#"Here {{"\q": 1}} then {REAL}"#), &real_parts());
+    }
+
+    #[test]
+    fn valid_scalars_and_escapes_are_kept_and_parts_stream_before_the_end() {
+        let head = r#"{"n": -1.5e+3, "t": true, "f": false, "z": null, "s": "a\"\\\/\b\f\n\r\t\u00e9", "detected_language":"English","#;
+        let mut f = PartFinder::new(TEXT);
+        assert_eq!(f.push(head), [Part::Language { value: "English".into() }]);
+        assert_eq!(f.push(r#""corrected":"real"}"#), [Part::Corrected { value: "real".into() }]);
+        assert_parts_at_every_split(&format!(r#"{head}"corrected":"real"}}"#), &real_parts());
+    }
+
+    #[test]
+    fn a_bad_scalar_inside_a_part_skips_the_part_not_the_answer() {
+        let a = r#"{"detected_language":"English","mistakes":[{"start": nope, "end": 6, "wrong": "go", "fix": "went",
+            "category": "c", "explanations": {}}],"corrected":"real"}"#;
+        assert_eq!(kinds(&PartFinder::new(TEXT).push(a)), ["language", "corrected"]);
     }
 
     #[test]

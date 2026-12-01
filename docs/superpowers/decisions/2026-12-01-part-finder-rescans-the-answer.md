@@ -19,10 +19,17 @@
   scanner tracks strings, escapes, a stack of object and array frames with the
   current key, and the index in arrays. A value becomes a part only at the
   paths the plan lists (`detected_language`, `mistakes[i]`, `corrected`,
-  `styles.<key>`, `suggestions[i]` with `i < 6`). It does not validate
-  scalars. On a syntax error before the top-level object closes, it drops its
-  state and restarts at the next `{` (the error character included), as the
-  plan requires. Values are cut out as slices and parsed with `serde_json`, so
+  `styles.<key>`, `suggestions[i]` with `i < 6`). Outside a part-shaped value
+  it validates JSON tokens: a scalar must be a number, `true`, `false` or
+  `null` (checked with `serde_json` when the token ends), and a string escape
+  must be one of `\" \\ \/ \b \f \n \r \t` or `\u` plus four hex digits. On
+  any syntax error before the top-level object closes (including an invalid
+  scalar or escape, as in prose like `{"note": nope}`), it drops its state and
+  restarts at the next `{` (the error character included), as the plan
+  requires; parts already sent stay sent. Inside a value that becomes a part,
+  the scanner does not validate tokens: `serde_json` rejects the slice and
+  only that part is skipped (spec, Failure handling), so the rest of the
+  answer still streams. Values are cut out as slices and parsed with `serde_json`, so
   decoding of escapes and the shape check (a mistake without `fix` is skipped)
   are the same as in the final parse. `place` is the final parse's own
   function.
