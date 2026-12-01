@@ -2,9 +2,11 @@
 
 mod parse;
 mod prompt;
+mod stream;
 
 pub use parse::parse_answer;
 pub use prompt::build_messages;
+pub use stream::{Part, PartFinder, SseDecoder, SseEvent};
 
 use crate::types::{AppError, CheckResult};
 use serde_json::{json, Value};
