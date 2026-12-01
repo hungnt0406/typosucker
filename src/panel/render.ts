@@ -11,7 +11,12 @@ export interface RenderOptions {
   /** Rejects when the copy failed; the caller shows why, the button then does not say "Copied". */
   onCopy?: (text: string) => void | Promise<void>;
   onReplace?: (text: string) => void;
+  /** Keeps "Copied" across re-renders of one check. Pass a new Map per check. Default: no carry-over. */
+  copyFeedback?: CopyFeedback;
 }
+
+/** Per version key: what was copied, when "Copied" ends, and the button that shows it now. */
+export type CopyFeedback = Map<string, { text: string; until: number; button?: HTMLElement; timer?: ReturnType<typeof setTimeout> }>;
 
 /** FR-030: how long a Copy button says "Copied". */
 const COPIED_MS = 2000;
@@ -32,19 +37,38 @@ function button(label: string, className: string, onClick?: () => void): HTMLEle
   return b;
 }
 
-/** A Copy button that reads "Copied" for 2 s once `copy` has worked. */
-function copyButton(copy: () => void | Promise<void>): HTMLElement {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+/**
+ * A Copy button that reads "Copied" for 2 s once `copy` has worked. The state lives in `feedback`
+ * (one entry per version `key`), so a re-render shows the rest of the 2 s on the new button.
+ * It is kept only while the version's text is the same.
+ */
+function copyButton(key: string, text: string, copy: () => void | Promise<void>, feedback: CopyFeedback): HTMLElement {
+  let s = feedback.get(key);
+  if (s?.text !== text) {
+    clearTimeout(s?.timer);
+    s = { text, until: 0 };
+    feedback.set(key, s);
+  }
+  const state = s;
+  const show = () => {
+    clearTimeout(state.timer);
+    const left = state.until - Date.now();
+    if (left <= 0) return;
+    const live = state.button!; // the newest button for this version
+    live.textContent = "Copied";
+    state.timer = setTimeout(() => (live.textContent = "Copy"), left);
+  };
   const b = button("Copy", "copy", async () => {
     try {
       await copy();
     } catch {
       return; // the caller reports the failure
     }
-    b.textContent = "Copied";
-    clearTimeout(timer);
-    timer = setTimeout(() => (b.textContent = "Copy"), COPIED_MS);
+    state.until = Date.now() + COPIED_MS;
+    show();
   });
+  state.button = b;
+  show();
   return b;
 }
 
@@ -110,10 +134,11 @@ const skeleton = () => {
 
 /** One builder for both views: `done` is true for a final result, false while parts are still arriving. */
 function build(container: HTMLElement, r: PartialResult, opts: RenderOptions, done: boolean): void {
-  const version = (label: string, text: string) => {
+  const feedback = opts.copyFeedback ?? new Map();
+  const version = (key: string, label: string, text: string) => {
     const row = el("div", "", "version");
     row.append(el("strong", label), " ", el("span", text, "version-text"), " ");
-    row.append(copyButton(() => opts.onCopy?.(text)));
+    row.append(copyButton(key, text, () => opts.onCopy?.(text), feedback));
     if (opts.allowReplace) row.append(button("Replace", "replace", () => opts.onReplace?.(text)));
     return row;
   };
@@ -153,11 +178,11 @@ function build(container: HTMLElement, r: PartialResult, opts: RenderOptions, do
   if (!mistakesDone) mistakes.append(skeleton());
 
   const corrected = el("div", "", "corrected");
-  corrected.append(r.corrected === undefined ? skeleton() : version("Corrected", r.corrected));
+  corrected.append(r.corrected === undefined ? skeleton() : version("corrected", "Corrected", r.corrected));
 
   const styles = el("div", "", "styles");
   const present = STYLE_KEYS.filter((k): k is StyleKey => r.styles[k] !== undefined);
-  styles.append(...present.map((k) => version(STYLE_LABELS[k], r.styles[k]!)));
+  styles.append(...present.map((k) => version(k, STYLE_LABELS[k], r.styles[k]!)));
   if (present.length < STYLE_KEYS.length) styles.append(skeleton());
 
   const suggestions = el("section", "", "suggestions");

@@ -94,6 +94,7 @@ export async function initPanel(root: HTMLElement): Promise<void> {
         allowReplace: captured?.replace_allowed ?? false,
         original: text,
         languages: settings.explanation_languages,
+        copyFeedback: new Map(), // per check: "Copied" survives parts and the final render, not a new check
         onCopy: (version: string) =>
           copyText(version).catch((e) => {
             report(e);

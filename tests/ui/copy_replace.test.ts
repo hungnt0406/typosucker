@@ -202,17 +202,87 @@ describe("Replace", () => {
 describe("while the check is still running", () => {
   async function pending() {
     let onPart!: (p: Part) => void;
+    let finish!: (r: CheckResult) => void;
     vi.mocked(ipc.checkText).mockImplementation((_t, cb) => {
       onPart = cb!;
-      return new Promise(() => {});
+      return new Promise((resolve) => (finish = resolve));
     });
     const root = document.createElement("div");
     document.body.replaceChildren(root);
     await initPanel(root);
     emitOpen(captured);
     await flush();
-    return { root, part: (p: Part) => onPart(p) };
+    return { root, part: (p: Part) => onPart(p), finish: (r: CheckResult) => finish(r) };
   }
+
+  /** The Copy label of a version, looked up afresh because every part re-renders. */
+  const label = (root: ParentNode, name: string) => $(version(root, name), ".copy").textContent;
+
+  describe("Copied feedback (FR-030: 2 s)", () => {
+    async function copiedCorrected() {
+      const p = await pending();
+      p.part({ kind: "corrected", value: result.corrected });
+      $(version(p.root, "Corrected"), ".copy").click();
+      await flush();
+      expect(label(p.root, "Corrected")).toBe("Copied");
+      return p;
+    }
+
+    it("survives parts that arrive during the 2 s, and ends 2 s after the click", async () => {
+      const { root, part } = await copiedCorrected();
+      await vi.advanceTimersByTimeAsync(1000);
+      part({ kind: "style", key: "casual", value: result.styles.casual });
+      expect(label(root, "Corrected")).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(900);
+      part({ kind: "style", key: "elegant", value: result.styles.elegant });
+      expect(label(root, "Corrected")).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(99);
+      expect(label(root, "Corrected")).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(label(root, "Corrected")).toBe("Copy");
+    });
+
+    it("survives the final result when the version is the same, for the rest of the 2 s", async () => {
+      const { root, finish } = await copiedCorrected();
+      await vi.advanceTimersByTimeAsync(500);
+      finish(result);
+      await flush();
+      expect(label(root, "Corrected")).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(label(root, "Corrected")).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(label(root, "Corrected")).toBe("Copy");
+    });
+
+    it("is not kept for a different text of the same version", async () => {
+      const { root, finish } = await copiedCorrected();
+      finish({ ...result, corrected: "She went to school yesterday." });
+      await flush();
+      expect(label(root, "Corrected")).toBe("Copy");
+    });
+
+    it("is not kept for a new check", async () => {
+      const { root, finish } = await copiedCorrected();
+      emitOpen(captured);
+      await flush();
+      expect(root.querySelector(".copy")).toBeNull(); // the new check starts with placeholders
+      finish(result);
+      await flush();
+      expect(label(root, "Corrected")).toBe("Copy");
+    });
+
+    it("applies to a copy that finishes after a part re-rendered the button", async () => {
+      const { root, part } = await pending();
+      let done!: () => void;
+      vi.mocked(ipc.copyText).mockImplementation(() => new Promise<void>((r) => (done = r)));
+      part({ kind: "corrected", value: result.corrected });
+      $(version(root, "Corrected"), ".copy").click();
+      part({ kind: "style", key: "casual", value: result.styles.casual });
+      done();
+      await flush();
+      expect(label(root, "Corrected")).toBe("Copied");
+    });
+  });
 
   it("Copy on the corrected text works before the suggestions arrive", async () => {
     const { root, part } = await pending();

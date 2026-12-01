@@ -3,7 +3,7 @@
 - **Decision** — (1) `renderResult` and `renderPartial` share one private
   builder; a flag says whether the answer is final (no placeholders). (2) The
   panel re-renders the whole `#result` on every part; it does not patch the
-  DOM. So a "Copied" label, a hover highlight and the scroll offset of
+  DOM. So a hover highlight and the scroll offset of
   `#result` are not carried over a re-render; `#content` (the scroller) keeps
   its own scroll position. The "keep the selected rewrite tab" rule has
   nothing to keep yet: tabs arrive in Task 5. (3) The first placeholder render
@@ -28,8 +28,8 @@
 - **Reasoning** — Smallest code that meets FR-011 and FR-012 and the plan's
   behaviour list. About 14 parts arrive per check, so full re-renders are
   cheap.
-- **Impact** — A user who presses Copy and then sees another part arrive within
-  2 s will see the label go back to "Copy" early. No interface change: the
+- **Impact** — (Superseded in part: the "Copied" label is now kept across
+  re-renders, see `2026-12-02-copied-feedback-survives-re-renders.md`.) No interface change: the
   plan's `PartialResult`, `emptyPartial`, `applyPart`, `renderPartial` and
   `renderResult` are as written.
 - **Next steps** — Task 5 restyles `.skeleton`, adds tabs and must keep the
