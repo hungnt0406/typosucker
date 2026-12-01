@@ -1,6 +1,6 @@
 //! Settings file (JSON, no secrets) and the API key (system keyring).
 
-use crate::ai_client::{AiConfig, REQUEST_TIMEOUT};
+use crate::ai_client::{AiConfig, IDLE_TIMEOUT, TOTAL_TIMEOUT};
 use crate::types::AppError;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -42,7 +42,8 @@ impl Settings {
             api_key,
             model: self.model.clone(),
             explanation_languages: self.explanation_languages.clone(),
-            timeout: REQUEST_TIMEOUT,
+            idle_timeout: IDLE_TIMEOUT,
+            total_timeout: TOTAL_TIMEOUT,
         })
     }
 }
@@ -350,7 +351,8 @@ mod tests {
         assert_eq!(cfg.model, "gpt-x");
         assert_eq!(cfg.api_key.as_deref(), Some("k"));
         assert_eq!(cfg.explanation_languages, vec!["English".to_string()]);
-        assert_eq!(cfg.timeout, crate::ai_client::REQUEST_TIMEOUT);
+        assert_eq!(cfg.idle_timeout, crate::ai_client::IDLE_TIMEOUT);
+        assert_eq!(cfg.total_timeout, crate::ai_client::TOTAL_TIMEOUT);
         assert_eq!(Settings::default().ai_config(None).unwrap_err(), AppError::NotConfigured);
     }
 

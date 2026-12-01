@@ -102,7 +102,7 @@ pub async fn run_check_text(
 
     let (id, cancel) = panel.begin_request();
     let _running = RunningRequest(panel, id);
-    let result = ai_client::check(&cfg, text, cancel).await?;
+    let result = ai_client::check(&cfg, text, cancel, &|_| {}).await?;
 
     // A history problem never fails a check that worked.
     if config.save_history {

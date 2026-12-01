@@ -10,11 +10,14 @@ pub use stream::{Part, PartFinder, SseDecoder, SseEvent};
 
 use crate::types::{AppError, CheckResult};
 use serde_json::{json, Value};
+use std::future::Future;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-/// FR-044.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+/// FR-008: no data for this long ends the request.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+/// FR-008: one request may take this long in total.
+pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(90);
 
 const RETRY_NOTE: &str = "Your last answer was not valid. Reply again with valid JSON only, \
 in exactly the schema given in the system message.";
@@ -25,26 +28,39 @@ pub struct AiConfig {
     pub api_key: Option<String>,
     pub model: String,
     pub explanation_languages: Vec<String>,
-    pub timeout: Duration,
+    pub idle_timeout: Duration,
+    pub total_timeout: Duration,
 }
 
-/// Checks `text`. An unreadable answer is retried once (FR-043). Firing
-/// `cancel` aborts the request, including the retry.
-pub async fn check(cfg: &AiConfig, text: &str, cancel: CancellationToken) -> Result<CheckResult, AppError> {
+/// Checks `text`, streaming; `on_part` gets each part as it completes. An
+/// unreadable answer is retried once (FR-007). Firing `cancel` aborts the
+/// request, including the retry.
+pub async fn check(
+    cfg: &AiConfig,
+    text: &str,
+    cancel: CancellationToken,
+    on_part: &(dyn Fn(Part) + Send + Sync),
+) -> Result<CheckResult, AppError> {
     tokio::select! {
         _ = cancel.cancelled() => Err(AppError::Cancelled),
-        r = check_with_retry(cfg, text) => r,
+        r = check_with_retry(cfg, text, on_part) => r,
     }
 }
 
-async fn check_with_retry(cfg: &AiConfig, text: &str) -> Result<CheckResult, AppError> {
+async fn check_with_retry(
+    cfg: &AiConfig,
+    text: &str,
+    on_part: &(dyn Fn(Part) + Send + Sync),
+) -> Result<CheckResult, AppError> {
     let mut messages = build_messages(text, &cfg.explanation_languages);
     for attempt in 0..2 {
-        let body = json!({"model": cfg.model, "temperature": 0.3, "messages": messages});
-        let answer = post(cfg, &body).await.and_then(|resp| content(&resp))
-            .and_then(|raw| parse_answer(&raw, text, &cfg.explanation_languages));
+        let body = json!({"model": cfg.model, "temperature": 0.3, "stream": true, "messages": messages});
+        let answer = tokio::time::timeout(cfg.total_timeout, attempt_once(cfg, text, &body, on_part))
+            .await
+            .unwrap_or(Err(AppError::Timeout { idle: false }));
         match answer {
             Err(AppError::BadAnswer) if attempt == 0 => {
+                on_part(Part::Reset);
                 messages.as_array_mut().expect("messages is an array")
                     .push(json!({"role": "user", "content": RETRY_NOTE}));
             }
@@ -54,6 +70,55 @@ async fn check_with_retry(cfg: &AiConfig, text: &str) -> Result<CheckResult, App
     unreachable!("the second attempt always returns")
 }
 
+/// One request: reads the stream (or a plain JSON body) and parses the answer.
+async fn attempt_once(
+    cfg: &AiConfig,
+    text: &str,
+    body: &Value,
+    on_part: &(dyn Fn(Part) + Send + Sync),
+) -> Result<CheckResult, AppError> {
+    let mut resp = idle(cfg, request(cfg, body).send()).await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let err_body = idle(cfg, resp.text()).await?;
+        return Err(status_error(cfg, status.as_u16(), &err_body));
+    }
+    let is_stream = resp.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/event-stream"));
+    if !is_stream {
+        let whole = idle(cfg, resp.text()).await?;
+        return parse_answer(&content(&whole)?, text, &cfg.explanation_languages);
+    }
+
+    let mut decoder = SseDecoder::new();
+    let mut finder = PartFinder::new(text);
+    let mut dropped = None;
+    'read: loop {
+        match idle(cfg, resp.chunk()).await {
+            Ok(Some(bytes)) => {
+                for event in decoder.feed(&bytes) {
+                    match event {
+                        SseEvent::Content(piece) => finder.push(&piece).into_iter().for_each(on_part),
+                        SseEvent::Done => break 'read,
+                    }
+                }
+            }
+            Ok(None) => break,
+            Err(e @ AppError::Timeout { .. }) => return Err(e),
+            // The connection dropped: parse what arrived (failure table of the spec).
+            Err(e) => {
+                dropped = Some(e);
+                break;
+            }
+        }
+    }
+    match (parse_answer(finder.text(), text, &cfg.explanation_languages), dropped) {
+        (Err(AppError::BadAnswer), Some(e)) => Err(e),
+        (r, _) => r,
+    }
+}
+
 /// Sends one tiny request; `Ok` when the endpoint answers 2xx (FR-045).
 pub async fn test_connection(cfg: &AiConfig) -> Result<(), AppError> {
     let body = json!({
@@ -61,7 +126,13 @@ pub async fn test_connection(cfg: &AiConfig) -> Result<(), AppError> {
         "max_tokens": 5,
         "messages": [{"role": "user", "content": "Reply with OK."}],
     });
-    post(cfg, &body).await.map(|_| ())
+    let resp = request(cfg, &body).timeout(cfg.total_timeout).send().await.map_err(|e| transport_error(cfg, e))?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| transport_error(cfg, e))?;
+    if status.is_success() {
+        return Ok(());
+    }
+    Err(status_error(cfg, status.as_u16(), &text))
 }
 
 /// `choices[0].message.content` of a chat completion.
@@ -70,31 +141,37 @@ fn content(resp: &str) -> Result<String, AppError> {
     v["choices"][0]["message"]["content"].as_str().map(String::from).ok_or(AppError::BadAnswer)
 }
 
-/// POSTs to `<base>/chat/completions`; returns the body of a 2xx answer.
-async fn post(cfg: &AiConfig, body: &Value) -> Result<String, AppError> {
+/// A POST to `<base>/chat/completions`.
+fn request(cfg: &AiConfig, body: &Value) -> reqwest::RequestBuilder {
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
-    let mut req = reqwest::Client::new().post(url).timeout(cfg.timeout).json(body);
-    if let Some(key) = &cfg.api_key {
-        req = req.bearer_auth(key);
+    let req = reqwest::Client::new().post(url).json(body);
+    match &cfg.api_key {
+        Some(key) => req.bearer_auth(key),
+        None => req,
     }
-    let resp = req.send().await.map_err(|e| transport_error(cfg, e))?;
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| transport_error(cfg, e))?;
-    if status.is_success() {
-        return Ok(text);
+}
+
+/// Waits for `f`, at most the idle limit (FR-008).
+async fn idle<T>(cfg: &AiConfig, f: impl Future<Output = Result<T, reqwest::Error>>) -> Result<T, AppError> {
+    match tokio::time::timeout(cfg.idle_timeout, f).await {
+        Ok(r) => r.map_err(|e| transport_error(cfg, e)),
+        Err(_) => Err(AppError::Timeout { idle: true }),
     }
-    let message = error_message(&text, status.as_u16());
-    Err(match status.as_u16() {
+}
+
+fn status_error(cfg: &AiConfig, status: u16, body: &str) -> AppError {
+    let message = error_message(body, status);
+    match status {
         401 | 403 => AppError::Unauthorized,
         404 => AppError::NotFound { model: cfg.model.clone(), message },
         429 => AppError::RateLimited { status: 429, message },
         s => AppError::Server { status: s, message },
-    })
+    }
 }
 
 fn transport_error(cfg: &AiConfig, e: reqwest::Error) -> AppError {
     if e.is_timeout() {
-        AppError::Timeout
+        AppError::Timeout { idle: false }
     } else {
         AppError::Unreachable { url: cfg.base_url.clone() }
     }

@@ -425,7 +425,7 @@ describe("errors", () => {
     [{ kind: "RateLimited", message: "slow", status: 429 }, "Error 429: slow", { retry: true, settings: false }],
     [{ kind: "Server", message: "boom", status: 500 }, "Error 500: boom", { retry: true, settings: false }],
     [{ kind: "BadAnswer", message: "m" }, "The model returned an unreadable answer", { retry: true, settings: false }],
-    [{ kind: "Timeout", message: "m" }, "No answer after 45 seconds", { retry: true, settings: false }],
+    [{ kind: "Timeout", message: "No answer for 20 seconds" }, "No answer for 20 seconds", { retry: true, settings: false }],
     [{ kind: "TooLong", message: "m" }, "Text is too long (max 4000 characters)", { retry: false, settings: false }],
     [{ kind: "NotConfigured", message: "m" }, "Set the AI endpoint to start checking.", { retry: false, settings: true }],
   ];
