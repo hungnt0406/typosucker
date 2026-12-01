@@ -62,8 +62,9 @@ let emitNotice: (e: AppError) => void;
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const $ = <T extends HTMLElement = HTMLElement>(root: ParentNode, sel: string) => root.querySelector<T>(sel)!;
 
-/** The row of one version (Corrected, Casual, ...) in the result. */
+/** The row of one version (Corrected, Casual, ...) in the result. A rewrite is shown by selecting its tab first. */
 function version(root: ParentNode, label: string): HTMLElement {
+  [...root.querySelectorAll<HTMLElement>("[role=tab]")].find((t) => t.textContent === label)?.click();
   const row = [...root.querySelectorAll<HTMLElement>(".version")].find((r) => $(r, "strong").textContent === label);
   if (!row) throw new Error(`no version ${label}`);
   return row;

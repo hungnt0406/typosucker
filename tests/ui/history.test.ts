@@ -119,7 +119,8 @@ describe("history window", () => {
     const detail = root.querySelector("#detail")!;
     expect(detail.textContent).toContain("She go to school yesterday");
     expect(detail.textContent).toContain("She went to school yesterday");
-    expect(detail.textContent).toContain("She zoomed off to school yesterday");
+    expect(detail.textContent).toContain("Yesterday she went to school"); // the selected rewrite tab: Casual
+    expect(detail.querySelectorAll("[role=tab]")).toHaveLength(4);
     expect(detail.querySelectorAll("button.copy").length).toBeGreaterThan(0);
     expect(detail.querySelectorAll("button.replace")).toHaveLength(0);
   });

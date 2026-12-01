@@ -1,3 +1,4 @@
+import "../shared/theme.css";
 import "./settings.css";
 import { getSettings, saveSettings, testConnection } from "../ipc";
 import { LANGUAGES } from "../shared/languages";

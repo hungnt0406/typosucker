@@ -1,3 +1,4 @@
+import "../shared/theme.css";
 import "./panel.css";
 import {
   cancelCheck,
@@ -13,7 +14,7 @@ import {
   replaceText,
 } from "../ipc";
 import { errorMessage } from "../shared/errors";
-import type { AppError, Captured } from "../types";
+import type { AppError, Captured, StyleKey } from "../types";
 import { applyPart, emptyPartial, renderPartial, renderResult, type PartialResult } from "./render";
 
 // A second initPanel (hot reload, tests) must not leave the first one's listeners behind.
@@ -24,7 +25,7 @@ const asAppError = (e: unknown): AppError =>
 
 function button(label: string, className: string, onClick: () => void): HTMLButtonElement {
   const b = document.createElement("button");
-  b.className = className;
+  b.className = `${className} btn`;
   b.textContent = label;
   b.addEventListener("click", onClick);
   return b;
@@ -37,10 +38,10 @@ export async function initPanel(root: HTMLElement): Promise<void> {
   root.innerHTML = `
     <div id="grab" data-tauri-drag-region aria-hidden="true"><span class="grip" data-tauri-drag-region></span></div>
     <div id="content">
+      <div id="status-bar"><div id="loading" hidden><span class="spinner" aria-hidden="true"></span><span>Checking…</span><button id="cancel" class="btn">Cancel</button></div></div>
       <textarea id="input" placeholder="Type or paste text to check" rows="4"></textarea>
-      <div class="buttons"><button id="check">Check</button></div>
+      <div class="buttons"><span class="hint">${/mac/i.test(navigator.platform) ? "⌘↩" : "Ctrl+↩"}</span><button id="check" class="btn primary">Check</button></div>
       <div id="notice" role="status"></div>
-      <div id="loading" hidden><span>Checking...</span> <button id="cancel">Cancel</button></div>
       <div id="error" role="alert"></div>
       <div id="result"></div>
     </div>`;
@@ -95,6 +96,7 @@ export async function initPanel(root: HTMLElement): Promise<void> {
         original: text,
         languages: settings.explanation_languages,
         copyFeedback: new Map(), // per check: "Copied" survives parts and the final render, not a new check
+        tabState: { selected: "casual" } as { selected: StyleKey }, // per check: the picked rewrite tab survives parts too
         onCopy: (version: string) =>
           copyText(version).catch((e) => {
             report(e);

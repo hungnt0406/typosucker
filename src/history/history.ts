@@ -1,3 +1,4 @@
+import "../shared/theme.css";
 import "./history.css";
 import { copyText, historyClear, historyDelete, historyGet, historyList } from "../ipc";
 import { renderResult } from "../panel/render";

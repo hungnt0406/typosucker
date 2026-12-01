@@ -212,14 +212,22 @@ describe("checking", () => {
     await open(root);
     const out = $(root, "#result");
     expect([...out.children].map((c) => c.className.split(" ")[0])).toEqual([
-      "detected-language",
-      "original-text",
+      "original",
       "mistakes",
       "corrected",
       "styles",
       "suggestions",
     ]);
-    expect($(out, ".detected-language").textContent).toContain("English");
+    expect([...out.children].map((c) => $(c as HTMLElement, ".label").textContent?.trim().split(" ")[0])).toEqual([
+      "Original",
+      "Mistakes",
+      "Corrected",
+      "Rewrites",
+      "Suggestions",
+    ]);
+    // The detected language is a tag in the Original label, not a line of its own.
+    expect($(out, ".original .label .tag.detected-language").textContent).toBe("English");
+    expect($(out, ".original-text").textContent).toBe(TEXT);
 
     const item = $(out, ".mistakes li");
     expect(item.textContent).toContain("go → went");
@@ -232,14 +240,13 @@ describe("checking", () => {
     ]);
 
     expect($(out, ".corrected").textContent).toContain("She went to school yesterday");
-    const styles = [...out.querySelectorAll(".styles .version")];
-    expect(styles.map((s) => $(s as HTMLElement, "strong").textContent)).toEqual([
+    expect([...out.querySelectorAll(".styles [role=tab]")].map((t) => t.textContent)).toEqual([
       "Casual",
       "Elegant",
       "Fun",
       "Professional",
     ]);
-    expect(styles[2].textContent).toContain("She zoomed off to school yesterday");
+    expect($(out, ".styles .version").textContent).toContain("Yesterday she went to school");
 
     const tip = $(out, ".suggestions .suggestion");
     expect(tip.textContent).toContain("Use 'attend'");
@@ -254,7 +261,8 @@ describe("checking", () => {
     await open(root);
     const out = $(root, "#result");
     expect($(out, ".mistakes").textContent).toContain("No mistakes found");
-    expect(out.querySelectorAll(".styles .version")).toHaveLength(4);
+    expect(out.querySelectorAll(".styles [role=tab]")).toHaveLength(4);
+    expect(out.querySelectorAll(".styles .version")).toHaveLength(1);
     expect(out.querySelectorAll(".suggestions .suggestion")).toHaveLength(1);
   });
 
@@ -413,12 +421,18 @@ describe("streaming", () => {
 
   it("shows rewrites and suggestions as they arrive, by index", async () => {
     const { out, part } = await streaming();
+    expect(out.querySelectorAll(".styles [role=tab]")).toHaveLength(4);
     part({ kind: "style", key: "fun", value: result.styles.fun });
-    expect(out.querySelectorAll(".styles .version")).toHaveLength(1);
+    // Casual is selected and has not arrived: a placeholder, not a version.
+    expect(out.querySelectorAll(".styles .version")).toHaveLength(0);
     expect($(out, ".styles .skeleton")).toBeTruthy();
-    for (const key of ["casual", "elegant", "professional"] as const) part({ kind: "style", key, value: result.styles[key] });
-    expect(out.querySelectorAll(".styles .version")).toHaveLength(4);
+    $(out, ".styles [role=tab]:nth-child(3)").click();
+    expect($(out, ".styles .version").textContent).toContain(result.styles.fun);
     expect($(out, ".styles .skeleton")).toBeNull();
+    for (const key of ["casual", "elegant", "professional"] as const) part({ kind: "style", key, value: result.styles[key] });
+    // The tab the owner picked is kept across the re-renders.
+    expect($(out, ".styles [aria-selected=true]").textContent).toBe("Fun");
+    expect($(out, ".styles .version").textContent).toContain(result.styles.fun);
     part({ kind: "suggestion", index: 1, suggestion: result.suggestions[0] });
     expect(out.querySelectorAll(".suggestions .suggestion")).toHaveLength(1);
   });
@@ -475,6 +489,108 @@ describe("streaming", () => {
     fail({ kind: "Unreachable", message: "m", url: "u" });
     await flush();
     expect(out.children).toHaveLength(0);
+  });
+});
+
+describe("rewrites as tabs", () => {
+  const key = (tab: HTMLElement, k: string) => tab.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+  const tabs = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>("[role=tab]")];
+  const selected = (root: ParentNode) => $(root, "[role=tab][aria-selected=true]");
+  const tab = (root: ParentNode, label: string) => tabs(root).find((t) => t.textContent === label)!;
+
+  async function shown() {
+    const root = await mount();
+    await open(root);
+    return $(root, "#result");
+  }
+
+  it("has four tabs in order, Casual selected, one tabpanel with that rewrite", async () => {
+    const out = await shown();
+    expect(tabs(out).map((t) => t.textContent)).toEqual(["Casual", "Elegant", "Fun", "Professional"]);
+    expect(selected(out).textContent).toBe("Casual");
+    expect(tabs(out).map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false"]);
+    expect(tabs(out).map((t) => t.tabIndex)).toEqual([0, -1, -1, -1]);
+    expect(out.querySelectorAll("[role=tablist]")).toHaveLength(1);
+    const panel = $(out, "[role=tabpanel]");
+    expect(panel.textContent).toContain(result.styles.casual);
+    expect(panel.id).toBe(selected(out).getAttribute("aria-controls"));
+    expect(panel.getAttribute("aria-labelledby")).toBe(selected(out).id);
+  });
+
+  it("clicking a tab shows that rewrite, with its Copy and Replace", async () => {
+    const out = await shown();
+    tab(out, "Fun").click();
+    expect(selected(out).textContent).toBe("Fun");
+    const panel = $(out, "[role=tabpanel]");
+    expect(panel.textContent).toContain(result.styles.fun);
+    expect(panel.textContent).not.toContain(result.styles.casual);
+    expect(panel.querySelector("button.copy")).toBeTruthy();
+    expect(panel.querySelector("button.replace")).toBeTruthy();
+    expect(panel.id).toBe(selected(out).getAttribute("aria-controls"));
+    expect(tab(out, "Casual").tabIndex).toBe(-1);
+    expect(tab(out, "Fun").tabIndex).toBe(0);
+  });
+
+  it("arrow keys move the selection and the focus; Home and End go to the ends", async () => {
+    const out = await shown();
+    document.body.append(out); // focus needs the tabs in the document
+    tab(out, "Fun").click();
+    key(tab(out, "Fun"), "ArrowRight");
+    expect(selected(out).textContent).toBe("Professional");
+    expect(document.activeElement).toBe(selected(out));
+    expect($(out, "[role=tabpanel]").textContent).toContain(result.styles.professional);
+    key(tab(out, "Professional"), "ArrowLeft");
+    expect(selected(out).textContent).toBe("Fun");
+    key(tab(out, "Fun"), "End");
+    expect(selected(out).textContent).toBe("Professional");
+    key(tab(out, "Professional"), "Home");
+    expect(selected(out).textContent).toBe("Casual");
+    key(tab(out, "Casual"), "ArrowLeft"); // wraps
+    expect(selected(out).textContent).toBe("Professional");
+    key(tab(out, "Professional"), "ArrowRight");
+    expect(selected(out).textContent).toBe("Casual");
+  });
+
+  it("ignores other keys", async () => {
+    const out = await shown();
+    key(tab(out, "Casual"), "a");
+    expect(selected(out).textContent).toBe("Casual");
+  });
+
+  it("keeps the selected tab, and its focus, when a part re-renders the result", async () => {
+    let onPart!: (p: Part) => void;
+    vi.mocked(ipc.checkText).mockImplementation((_t, cb) => ((onPart = cb!), new Promise(() => {})));
+    const root = await mount();
+    await open(root);
+    const out = $(root, "#result");
+    document.body.append(root);
+    for (const k of ["casual", "elegant", "fun"] as const) onPart({ kind: "style", key: k, value: result.styles[k] });
+    tab(out, "Elegant").focus();
+    tab(out, "Elegant").click();
+    onPart({ kind: "style", key: "professional", value: result.styles.professional });
+    expect(selected(out).textContent).toBe("Elegant");
+    expect(document.activeElement).toBe(selected(out));
+  });
+});
+
+describe("panel look", () => {
+  it("has a status bar with the Checking indicator and Cancel, and a primary Check button", async () => {
+    const root = await mount();
+    const bar = $(root, "#status-bar");
+    expect(bar.contains($(root, "#loading"))).toBe(true);
+    expect($(root, "#loading .spinner")).toBeTruthy();
+    expect($(root, "#loading").textContent).toContain("Checking…");
+    expect($(root, "#cancel").classList.contains("btn")).toBe(true);
+    expect($(root, "#check").classList.contains("primary")).toBe(true);
+    expect($(root, "#check").classList.contains("btn")).toBe(true);
+    expect($(root, ".hint").textContent).toMatch(/↩$/);
+  });
+
+  it("uses quiet buttons for Copy and Replace, and a tag for the category", async () => {
+    const root = await mount();
+    await open(root);
+    for (const b of root.querySelectorAll("#result button:not([role=tab])")) expect(b.classList.contains("btn")).toBe(true);
+    expect($(root, "#result .mistakes .category").classList.contains("tag")).toBe(true);
   });
 });
 
@@ -586,10 +702,11 @@ describe("Replace buttons", () => {
   it("are shown only when the capture allows Replace", async () => {
     const root = await mount();
     await open(root, captured({ replace_allowed: true }));
-    expect(root.querySelectorAll("#result button.replace")).toHaveLength(5);
+    // Corrected, and the one rewrite that is shown.
+    expect(root.querySelectorAll("#result button.replace")).toHaveLength(2);
     await open(root, captured({ replace_allowed: false }));
     expect(root.querySelectorAll("#result button.replace")).toHaveLength(0);
-    expect(root.querySelectorAll("#result button.copy")).toHaveLength(5);
+    expect(root.querySelectorAll("#result button.copy")).toHaveLength(2);
   });
 
   it("call onReplace with that version's text", () => {
@@ -597,9 +714,10 @@ describe("Replace buttons", () => {
     const onCopy = vi.fn();
     const box = document.createElement("div");
     renderResult(box, result, { allowReplace: true, original: TEXT, onCopy, onReplace });
-    const versions = [...box.querySelectorAll(".version")];
-    $(versions[2], "button.replace").click();
-    $(versions[2], "button.copy").click();
+    [...box.querySelectorAll<HTMLElement>("[role=tab]")].find((t) => t.textContent === "Elegant")!.click();
+    const panel = $(box, "[role=tabpanel]");
+    $(panel, "button.replace").click();
+    $(panel, "button.copy").click();
     expect(onReplace).toHaveBeenCalledWith(result.styles.elegant);
     expect(onCopy).toHaveBeenCalledWith(result.styles.elegant);
   });

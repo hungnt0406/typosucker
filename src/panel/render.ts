@@ -13,6 +13,8 @@ export interface RenderOptions {
   onReplace?: (text: string) => void;
   /** Keeps "Copied" across re-renders of one check. Pass a new Map per check. Default: no carry-over. */
   copyFeedback?: CopyFeedback;
+  /** Keeps the selected rewrite tab across re-renders of one check. Pass a new object per check. Default: Casual each time. */
+  tabState?: { selected: StyleKey };
 }
 
 /** Per version key: what was copied, when "Copied" ends, and the button that shows it now. */
@@ -32,7 +34,7 @@ function el(tag: string, text = "", className = ""): HTMLElement {
 }
 
 function button(label: string, className: string, onClick?: () => void): HTMLElement {
-  const b = el("button", label, className);
+  const b = el("button", label, `${className} btn`);
   b.addEventListener("click", () => onClick?.());
   return b;
 }
@@ -135,38 +137,47 @@ const skeleton = () => {
 /** One builder for both views: `done` is true for a final result, false while parts are still arriving. */
 function build(container: HTMLElement, r: PartialResult, opts: RenderOptions, done: boolean): void {
   const feedback = opts.copyFeedback ?? new Map();
-  const version = (key: string, label: string, text: string) => {
-    const row = el("div", "", "version");
-    row.append(el("strong", label), " ", el("span", text, "version-text"), " ");
-    row.append(copyButton(key, text, () => opts.onCopy?.(text), feedback));
-    if (opts.allowReplace) row.append(button("Replace", "replace", () => opts.onReplace?.(text)));
-    return row;
+  const tabState = opts.tabState ?? { selected: "casual" };
+
+  /** The pieces of one version: its label (hidden, the section label says it), the text, Copy and Replace. */
+  const versionParts = (key: string, label: string, text: string) => {
+    const name = el("strong", label);
+    name.hidden = true;
+    const parts = [name, el("span", text, "version-text"), copyButton(key, text, () => opts.onCopy?.(text), feedback)];
+    if (opts.allowReplace) parts.push(button("Replace", "replace", () => opts.onReplace?.(text)));
+    return parts;
   };
 
   const found = r.mistakes.filter((m): m is Mistake => m !== undefined);
 
   const marks = new Map<number, HTMLElement>();
-  const original = el("p", "", "original-text");
+  const originalText = el("p", "", "original-text");
   for (const seg of segments(opts.original, found)) {
     if (seg.mistakeIndex === null) {
-      original.append(seg.text);
+      originalText.append(seg.text);
     } else {
       const mark = el("mark", seg.text, "mistake");
       marks.set(seg.mistakeIndex, mark);
-      original.append(mark);
+      originalText.append(mark);
     }
   }
+  const original = el("section", "", "original");
+  const originalLabel = el("h3", "", "label");
+  originalLabel.append("Original");
+  if (r.detected_language !== undefined) originalLabel.append(" ", el("span", r.detected_language, "tag detected-language"));
+  original.append(originalLabel, originalText);
 
   // Mistakes come before `corrected` in the answer, so until it arrives more may follow.
   const mistakesDone = done || r.corrected !== undefined;
   const mistakes = el("section", "", "mistakes");
+  mistakes.append(el("h3", "Mistakes", "label"));
   if (found.length === 0 && mistakesDone) {
     mistakes.append(el("p", "No mistakes found", "none"));
   } else if (found.length > 0) {
     const list = el("ul");
     found.forEach((m, i) => {
       const item = el("li");
-      item.append(el("span", m.wrong, "wrong"), " → ", el("span", m.fix, "fix"), " ", el("span", m.category, "category"));
+      item.append(el("span", m.wrong, "wrong"), " → ", el("span", m.fix, "fix"), " ", el("span", m.category, "category tag"));
       item.append(...explanations(m.explanations, opts.languages));
       link(item, marks.get(i));
       const mark = marks.get(i);
@@ -177,16 +188,20 @@ function build(container: HTMLElement, r: PartialResult, opts: RenderOptions, do
   }
   if (!mistakesDone) mistakes.append(skeleton());
 
-  const corrected = el("div", "", "corrected");
-  corrected.append(r.corrected === undefined ? skeleton() : version("corrected", "Corrected", r.corrected));
+  const corrected = el("section", "", "corrected");
+  corrected.append(el("h3", "Corrected", "label"));
+  if (r.corrected === undefined) {
+    corrected.append(skeleton());
+  } else {
+    const row = el("div", "", "version");
+    row.append(...versionParts("corrected", "Corrected", r.corrected));
+    corrected.append(row);
+  }
 
-  const styles = el("div", "", "styles");
-  const present = STYLE_KEYS.filter((k): k is StyleKey => r.styles[k] !== undefined);
-  styles.append(...present.map((k) => version(k, STYLE_LABELS[k], r.styles[k]!)));
-  if (present.length < STYLE_KEYS.length) styles.append(skeleton());
+  const styles = stylesSection(r.styles, tabState, versionParts);
 
   const suggestions = el("section", "", "suggestions");
-  suggestions.append(el("h3", "Suggestions"));
+  suggestions.append(el("h3", "Suggestions", "label"));
   for (const s of r.suggestions) {
     if (!s) continue;
     const tip = el("div", "", "suggestion");
@@ -195,14 +210,73 @@ function build(container: HTMLElement, r: PartialResult, opts: RenderOptions, do
   }
   if (!done) suggestions.append(skeleton());
 
-  container.replaceChildren(
-    ...(r.detected_language === undefined ? [] : [el("p", `Detected language: ${r.detected_language}`, "detected-language")]),
-    original,
-    mistakes,
-    corrected,
-    styles,
-    suggestions,
-  );
+  // A re-render replaces the tabs: keep the keyboard focus on the same one.
+  const focused = container.contains(document.activeElement) ? document.activeElement : null;
+  const focusedTab = focused instanceof HTMLElement && focused.getAttribute("role") === "tab" ? focused.dataset.key : undefined;
+
+  container.replaceChildren(original, mistakes, corrected, styles, suggestions);
+
+  if (focusedTab) container.querySelector<HTMLElement>(`[role="tab"][data-key="${focusedTab}"]`)?.focus();
+}
+
+/** FR-027: the four rewrites as ARIA tabs, one visible at a time. A rewrite that has not arrived shows a placeholder. */
+function stylesSection(
+  texts: Partial<Styles>,
+  state: { selected: StyleKey },
+  versionParts: (key: string, label: string, text: string) => HTMLElement[],
+): HTMLElement {
+  const section = el("section", "", "styles");
+  section.append(el("h3", "Rewrites", "label"));
+
+  const list = el("div");
+  list.setAttribute("role", "tablist");
+  list.setAttribute("aria-label", "Rewrites");
+  const panel = el("div");
+  panel.id = "rewrite-panel";
+  panel.setAttribute("role", "tabpanel");
+
+  const tabs = new Map<StyleKey, HTMLElement>();
+  for (const key of STYLE_KEYS) {
+    const tab = el("button", STYLE_LABELS[key]);
+    tab.id = `rewrite-tab-${key}`;
+    tab.dataset.key = key;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", panel.id);
+    tab.addEventListener("click", () => select(key));
+    tabs.set(key, tab);
+    list.append(tab);
+  }
+
+  function select(key: StyleKey, focus = false) {
+    state.selected = key;
+    for (const [k, tab] of tabs) {
+      tab.setAttribute("aria-selected", String(k === key));
+      tab.tabIndex = k === key ? 0 : -1;
+    }
+    panel.setAttribute("aria-labelledby", `rewrite-tab-${key}`);
+    const text = texts[key];
+    panel.className = text === undefined ? "" : "version";
+    panel.replaceChildren(...(text === undefined ? [skeleton()] : versionParts(key, STYLE_LABELS[key], text)));
+    if (focus) tabs.get(key)!.focus();
+  }
+
+  list.addEventListener("keydown", (ev) => {
+    const from = STYLE_KEYS.indexOf((ev.target as HTMLElement).dataset.key as StyleKey);
+    const last = STYLE_KEYS.length - 1;
+    const to =
+      ev.key === "ArrowRight" ? (from + 1) % STYLE_KEYS.length
+      : ev.key === "ArrowLeft" ? (from + last) % STYLE_KEYS.length
+      : ev.key === "Home" ? 0
+      : ev.key === "End" ? last
+      : -1;
+    if (from < 0 || to < 0) return;
+    ev.preventDefault();
+    select(STYLE_KEYS[to], true);
+  });
+
+  select(state.selected);
+  section.append(list, panel);
+  return section;
 }
 
 /** Renders what has arrived; sections still missing show `.skeleton` placeholders. */
