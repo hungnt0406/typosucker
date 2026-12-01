@@ -1,4 +1,5 @@
 import "../shared/theme.css";
+import "../shared/result.css";
 import "./panel.css";
 import {
   cancelCheck,

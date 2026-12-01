@@ -1,0 +1,8 @@
+# Result styles move to a shared `result.css`
+
+- **Decision** — The CSS for what `renderResult` builds (original text, marks, mistake rows, `.version`, tabs, suggestions) moved from `src/panel/panel.css` to a new `src/shared/result.css`. `panel.ts` and `history.ts` both import it. `panel.css` keeps only panel layout (grab bar, header, input, buttons, error). The section margin rule `#result > section` became a class rule (`.original, .mistakes, .corrected, .styles, .suggestions`) so it also applies inside the History detail. `tests/ui/theme.test.ts` now also checks `result.css` for palette colours, no shadows or gradients, and that both TS files import it.
+- **Context** — Task 6 says the History detail uses `renderResult` with the Task 5 look (FR-029). All those styles lived in `panel.css`, which also has window rules (`body { overflow: hidden }`, `#app { height: 100vh }`, `#error`, `.buttons`) that would break the History window if imported there. The plan's file list for Task 6 does not name a new file.
+- **Options considered** — (a) Import `panel.css` from `history.ts`: pulls in the clashing window rules. (b) Copy the rules into `history.css`: two copies that drift apart. (c) Shared file imported by both (chosen).
+- **Reasoning** — One copy of the result look, as the spec asks (the same renderer, FR-029). A new CSS file adds no dependency, no public interface and no plan task.
+- **Impact** — Small: one new file, rules moved without change. The built CSS is split a little differently by Vite. Risk: a future rule added to `panel.css` that the History detail also needs must go in `result.css`.
+- **Next steps** — Reviewer checks the History detail in light and dark mode (owner check S4).

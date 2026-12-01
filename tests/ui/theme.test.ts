@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from "vitest";
 import themeCss from "../../src/shared/theme.css?raw";
+import resultCss from "../../src/shared/result.css?raw";
 import panelCss from "../../src/panel/panel.css?raw";
 import settingsCss from "../../src/settings/settings.css?raw";
 import historyCss from "../../src/history/history.css?raw";
@@ -14,7 +15,13 @@ const PALETTE = [
   "#18181b", "#1f1f23", "#27272a", "#34343a", "#f4f4f5", "#a1a1aa", "#71717a", "#94a3b8", "#f87171", "#f8717120", "#4ade80", "#94a3b866",
 ];
 
-const files = { "theme.css": themeCss, "panel.css": panelCss, "settings.css": settingsCss, "history.css": historyCss };
+const files = {
+  "theme.css": themeCss,
+  "result.css": resultCss,
+  "panel.css": panelCss,
+  "settings.css": settingsCss,
+  "history.css": historyCss,
+};
 
 describe("design tokens", () => {
   it.each(Object.entries(files))("%s uses only palette colours", (_name, css) => {
@@ -48,5 +55,12 @@ describe("design tokens", () => {
     ["history.ts", historyTs],
   ])("%s imports the shared theme", (_name, src) => {
     expect(src).toContain('import "../shared/theme.css"');
+  });
+
+  it.each([
+    ["panel.ts", panelTs],
+    ["history.ts", historyTs],
+  ])("%s imports the styles of the rendered result", (_name, src) => {
+    expect(src).toContain('import "../shared/result.css"');
   });
 });

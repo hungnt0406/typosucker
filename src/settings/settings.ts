@@ -24,24 +24,38 @@ export async function initSettings(root: HTMLElement, search: string): Promise<v
     : "";
   root.innerHTML = `
     ${note}
-    <label>Base URL <input id="base_url" type="text" placeholder="http://localhost:8317/v1" value="${esc(view.base_url)}"></label>
-    <label>API key <input id="api_key" type="password" autocomplete="off" placeholder="${view.has_key ? "saved" : "optional"}"></label>
-    <label id="clear_key_label" class="inline"><input id="clear_key" type="checkbox"> Remove the saved key</label>
-    <label>Model <input id="model" type="text" value="${esc(view.model)}"></label>
-    <fieldset>
-      <legend>Explain in (one or two languages)</legend>
-      ${LANGUAGES.map(
+    <section>
+      <h2 class="label">Connection</h2>
+      <label>Base URL <input id="base_url" type="text" placeholder="http://localhost:8317/v1" value="${esc(view.base_url)}"></label>
+      <label>API key <input id="api_key" type="password" autocomplete="off" placeholder="${view.has_key ? "saved" : "optional"}"></label>
+      <label id="clear_key_label" class="inline"><input id="clear_key" type="checkbox"> Remove the saved key</label>
+      <label>Model <input id="model" type="text" value="${esc(view.model)}"></label>
+    </section>
+    <section>
+      <h2 class="label">Explanations</h2>
+      <p class="hint">Explain in one or two languages.</p>
+      <div class="languages">${LANGUAGES.map(
         (l) => `<label class="inline"><input type="checkbox" name="language" value="${esc(l)}"> ${esc(l)}</label>`,
-      ).join("")}
-    </fieldset>
-    <label>Hotkey <input id="hotkey" type="text" value="${esc(view.hotkey)}"></label>
-    <label class="inline"><input id="save_history" type="checkbox" ${view.save_history ? "checked" : ""}> Save history</label>
-    <div class="buttons"><button id="save">Save</button> <button id="test">Test connection</button></div>
+      ).join("")}</div>
+    </section>
+    <section>
+      <h2 class="label">Shortcut</h2>
+      <label>Hotkey <input id="hotkey" type="text" value="${esc(view.hotkey)}"></label>
+    </section>
+    <section>
+      <h2 class="label">History</h2>
+      <label class="inline"><input id="save_history" type="checkbox" ${view.save_history ? "checked" : ""}> Save history</label>
+    </section>
+    <div class="buttons"><button id="test" class="btn">Test connection</button> <button id="save" class="btn primary">Save</button></div>
     <p id="status" role="status"></p>`;
 
   const $ = <T extends HTMLElement = HTMLInputElement>(sel: string) => root.querySelector<T>(sel)!;
   const boxes = [...root.querySelectorAll<HTMLInputElement>("input[name=language]")];
   const status = $<HTMLElement>("#status");
+  const say = (text: string, failed = false) => {
+    status.textContent = text;
+    status.classList.toggle("error", failed);
+  };
 
   const syncBoxes = () => {
     for (const b of boxes) {
@@ -79,9 +93,9 @@ export async function initSettings(root: HTMLElement, search: string): Promise<v
     let keyHandled = true;
     try {
       await saveSettings(form(), typedKey(), $("#clear_key").checked);
-      status.textContent = "Saved";
+      say("Saved");
     } catch (e) {
-      status.textContent = errorText(e);
+      say(errorText(e), true);
       keyHandled = (e as Partial<AppError>).kind === "Keyring";
     }
     if (!keyHandled) return;
@@ -94,12 +108,12 @@ export async function initSettings(root: HTMLElement, search: string): Promise<v
   });
 
   $("#test").addEventListener("click", async () => {
-    status.textContent = "Testing...";
+    say("Testing...");
     try {
       await testConnection(form(), typedKey());
-      status.textContent = "Connected";
+      say("Connected");
     } catch (e) {
-      status.textContent = errorText(e);
+      say(errorText(e), true);
     }
   });
 }

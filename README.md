@@ -2,9 +2,10 @@
 
 A grammar coach that lives in the tray (macOS and Linux). Select text in any
 app, press a hotkey, and a panel shows each mistake with an explanation, a
-corrected version, four rewrites (Casual, Elegant, Fun, Professional) and a few
-learning suggestions. You can copy a version, or replace the selection where
-that is safe. Every check is saved to a local history.
+corrected version, four rewrites (Casual, Elegant, Fun, Professional, shown as
+tabs) and a few learning suggestions. Each part appears as soon as the model
+has written it. You can copy a version, or replace the selection where that is
+safe. Every check is saved to a local history.
 
 The checking is done by an AI model behind any OpenAI-compatible endpoint, for
 example a local [CLIProxyAPI](#connect-cliproxyapi).

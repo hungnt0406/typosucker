@@ -1,4 +1,5 @@
 import "../shared/theme.css";
+import "../shared/result.css";
 import "./history.css";
 import { copyText, historyClear, historyDelete, historyGet, historyList } from "../ipc";
 import { renderResult } from "../panel/render";
@@ -19,14 +20,16 @@ function row(h: HistorySummary): HTMLLIElement {
     s.textContent = text;
     return s;
   };
-  open.append(
+  const meta = document.createElement("span");
+  meta.className = "meta";
+  meta.append(
     part("date", new Date(h.created_at).toLocaleString()),
     part("language", h.detected_language),
-    part("first-line", h.first_line),
     part("count", `${h.mistake_count} ${h.mistake_count === 1 ? "mistake" : "mistakes"}`),
   );
+  open.append(part("first-line", h.first_line), meta);
   const del = document.createElement("button");
-  del.className = "delete";
+  del.className = "delete btn";
   del.textContent = "Delete";
   li.append(open, del);
   return li;
@@ -36,7 +39,7 @@ export async function initHistory(root: HTMLElement): Promise<void> {
   root.innerHTML = `
     <div class="toolbar">
       <input id="search" type="search" placeholder="Search your texts">
-      <button id="clear_all">Clear all</button>
+      <button id="clear_all" class="btn">Clear all</button>
     </div>
     <p id="error" role="alert"></p>
     <ul id="list"></ul>
@@ -103,7 +106,10 @@ export async function initHistory(root: HTMLElement): Promise<void> {
               throw e;
             }),
         });
-        detail.replaceChildren(result);
+        const heading = document.createElement("h2");
+        heading.className = "label";
+        heading.textContent = "Entry";
+        detail.replaceChildren(heading, result);
       }
     } catch (e) {
       fail(e);

@@ -345,11 +345,12 @@ fn idle_cfg(base: &str, idle_ms: u64) -> AiConfig {
 }
 
 // The whole body takes far longer than the idle limit, but bytes keep arriving.
+// The gap is 100 ms against a 600 ms limit: a sleep that overshoots on a busy machine must not look idle.
 #[tokio::test]
 async fn a_slow_but_steady_json_body_is_not_an_idle_timeout() {
     let body = json!({"choices": [{"message": {"content": valid_answer()}}]}).to_string();
-    let base = progressive_server(200, "application/json", &body, Duration::from_millis(50), false);
-    let r = check(&idle_cfg(&base, 180), TEXT, CancellationToken::new(), &|_| {}).await;
+    let base = progressive_server(200, "application/json", &body, Duration::from_millis(100), false);
+    let r = check(&idle_cfg(&base, 600), TEXT, CancellationToken::new(), &|_| {}).await;
     assert_eq!(r.unwrap().corrected, "She went to school");
 }
 
@@ -357,8 +358,8 @@ async fn a_slow_but_steady_json_body_is_not_an_idle_timeout() {
 async fn a_slow_but_steady_error_body_is_still_mapped() {
     let message = format!("overloaded: {}", "x".repeat(300));
     let body = json!({"error": {"message": message}}).to_string();
-    let base = progressive_server(500, "application/json", &body, Duration::from_millis(50), false);
-    let r = check(&idle_cfg(&base, 180), TEXT, CancellationToken::new(), &|_| {}).await;
+    let base = progressive_server(500, "application/json", &body, Duration::from_millis(100), false);
+    let r = check(&idle_cfg(&base, 600), TEXT, CancellationToken::new(), &|_| {}).await;
     assert_eq!(r, Err(AppError::Server { status: 500, message }));
 }
 

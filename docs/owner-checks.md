@@ -49,6 +49,25 @@ once after the final review.
   hotkey: centred at 640 × 720 (SC-003). With a second monitor: move the
   panel there, unplug it, press the hotkey: centred on the remaining screen.
 
+## Streaming and look
+
+Agent runs cannot drive the real windows, so these are for the owner.
+
+- [ ] **S1. Streaming with the fake endpoint.** Start
+  `node scripts/fake-ai.mjs 8318 --delay 250`. Check
+  `She go to school yesterday`. Placeholders show, parts appear one by one over
+  about 10 s, and Copy on Corrected works before the end.
+- [ ] **S2. Cancel mid-stream.** Start a check as in S1 and press Cancel (also
+  try Esc and the hotkey). Nothing more appears, and History has no new row.
+- [ ] **S3. Real model.** With the real CLIProxyAPI model, the first mistake
+  appears within about 5 s for a 200-character text.
+- [ ] **S4. Look, light and dark.** Open the panel, Settings and History in
+  light and in dark mode (System Settings → Appearance). Only greys, the slate
+  accent, and the muted red and green show; there are no shadows. Take
+  screenshots for the final review.
+- [ ] **S5. Rewrites tabs.** The four tabs (Casual, Elegant, Fun,
+  Professional) work with the mouse and with the arrow keys, Home and End.
+
 ## Agent run, 2026-11-24 (task 9)
 
 Run on the Apple Silicon Mac against the release build

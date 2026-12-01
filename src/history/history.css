@@ -1,11 +1,45 @@
-body { margin: 0; padding: 16px; }
-.toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
-.toolbar input { flex: 1; padding: 6px 8px; }
+/* History layout. Colours, spacing and shared classes come from ../shared/theme.css; the entry detail uses ../shared/result.css. */
+
+body { margin: 0; padding: var(--space-4); }
+
+.toolbar { display: flex; gap: var(--space-2); margin-bottom: var(--space-3); }
+.toolbar input {
+  flex: 1;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 var(--space-2);
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.toolbar input:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; border-color: var(--accent); }
+
 #error { color: var(--wrong); }
-#list { list-style: none; margin: 0 0 16px; padding: 0; }
-#list li { display: flex; gap: 8px; align-items: center; border-bottom: 1px solid var(--border); }
-#list .open { flex: 1; display: flex; gap: 12px; text-align: left; background: none; border: 0; padding: 8px 0; cursor: pointer; color: inherit; font: inherit; }
-#list .first-line { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#list .date, #list .language, #list .count { color: var(--text-3); white-space: nowrap; }
-.original { white-space: pre-wrap; padding: 8px; background: var(--surface); border-radius: var(--radius); }
-.version { margin: 6px 0; }
+#error:empty { display: none; }
+
+#list { list-style: none; margin: 0 0 var(--space-4); padding: 0; }
+#list li { position: relative; display: flex; gap: var(--space-2); align-items: center; border-bottom: 1px solid var(--border); }
+#list li:hover, #list li:focus-within { background: var(--surface-2); }
+#list .open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: var(--space-2) var(--space-2);
+  cursor: pointer;
+  color: var(--text);
+  font: inherit;
+}
+#list .first-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#list .meta { color: var(--text-3); font-size: var(--font-size-sm); white-space: nowrap; }
+#list .meta > span + span::before { content: " · "; }
+/* Delete shows on row hover or keyboard focus only. */
+#list .delete { opacity: 0; margin-right: var(--space-2); }
+#list li:hover .delete, #list li:focus-within .delete { opacity: 1; }
+
+#detail { margin-top: var(--space-4); }
