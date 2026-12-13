@@ -89,6 +89,34 @@ describe("history window", () => {
     expect(second.querySelector(".count")!.textContent).toBe("1 mistake");
   });
 
+  it("shows the first line, then a meta line with date, language and mistake count", async () => {
+    const root = await mount();
+    const [first, second] = rows(root);
+    const meta = first.querySelector(".meta")!;
+    expect(meta.textContent).toContain(new Date("2026-11-23T10:30:00Z").toLocaleString());
+    expect(meta.textContent).toContain("English");
+    expect(meta.textContent).toContain("2 mistakes");
+    expect(first.querySelector(".first-line")!.textContent).toBe("She go to school");
+    expect(first.querySelector(".first-line")!.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(second.querySelector(".meta")!.textContent).toContain("1 mistake");
+    expect(second.querySelector(".meta")!.textContent).not.toContain("1 mistakes");
+  });
+
+  it("labels the opened entry 'Entry'", async () => {
+    const root = await mount();
+    expect(root.querySelector("#detail .label")).toBeNull();
+    vi.mocked(ipc.historyGet).mockResolvedValue(entry);
+    rows(root)[0].querySelector<HTMLElement>(".open")!.click();
+    await flush();
+    expect(root.querySelector("#detail > .label")!.textContent).toBe("Entry");
+  });
+
+  it("uses a quiet Clear all button and a quiet Delete on every row", async () => {
+    const root = await mount();
+    expect(root.querySelector("#clear_all")!.className).toContain("btn");
+    expect(rows(root)[0].querySelector(".delete")!.className).toContain("btn");
+  });
+
   it("searches with the typed text, 200 ms after the last keystroke", async () => {
     const root = await mount();
     vi.mocked(ipc.historyList).mockClear();
@@ -119,7 +147,8 @@ describe("history window", () => {
     const detail = root.querySelector("#detail")!;
     expect(detail.textContent).toContain("She go to school yesterday");
     expect(detail.textContent).toContain("She went to school yesterday");
-    expect(detail.textContent).toContain("She zoomed off to school yesterday");
+    expect(detail.textContent).toContain("Yesterday she went to school"); // the selected rewrite tab: Casual
+    expect(detail.querySelectorAll("[role=tab]")).toHaveLength(4);
     expect(detail.querySelectorAll("button.copy").length).toBeGreaterThan(0);
     expect(detail.querySelectorAll("button.replace")).toHaveLength(0);
   });

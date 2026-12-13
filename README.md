@@ -2,9 +2,10 @@
 
 A grammar coach that lives in the tray (macOS and Linux). Select text in any
 app, press a hotkey, and a panel shows each mistake with an explanation, a
-corrected version, four rewrites (Casual, Elegant, Fun, Professional) and a few
-learning suggestions. You can copy a version, or replace the selection where
-that is safe. Every check is saved to a local history.
+corrected version, four rewrites (Casual, Elegant, Fun, Professional, shown as
+tabs) and a few learning suggestions. Each part appears as soon as the model
+has written it. You can copy a version, or replace the selection where that is
+safe. Every check is saved to a local history.
 
 The checking is done by an AI model behind any OpenAI-compatible endpoint, for
 example a local [CLIProxyAPI](#connect-cliproxyapi).
@@ -160,10 +161,13 @@ Settings at it (any model name, any key):
 
 ```sh
 node scripts/fake-ai.mjs 8318      # http://localhost:8318/v1
+node scripts/fake-ai.mjs 8318 --delay 250   # streams the answer, 250 ms per piece
 ```
 
 It always answers with the same result, written for the text
-`She go to school yesterday`.
+`She go to school yesterday`. When a request asks for a stream
+(`"stream": true`, as checks do) it answers with an event stream: the answer in
+about 40 pieces, `--delay` milliseconds apart.
 
 The checks that need a real selection, the hotkey or another app are listed in
 [`docs/owner-checks.md`](docs/owner-checks.md).

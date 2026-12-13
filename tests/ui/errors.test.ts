@@ -12,7 +12,7 @@ const cases: Array<[AppError, string, boolean, boolean]> = [
   [{ kind: "RateLimited", message: "slow down", status: 429 }, "Error 429: slow down", true, false],
   [{ kind: "Server", message: "boom", status: 502 }, "Error 502: boom", true, false],
   [{ kind: "BadAnswer", message: "m" }, "The model returned an unreadable answer", true, false],
-  [{ kind: "Timeout", message: "m" }, "No answer after 45 seconds", true, false],
+  [{ kind: "Timeout", message: "No answer for 20 seconds" }, "No answer for 20 seconds", true, false],
   [{ kind: "TooLong", message: "m" }, "Text is too long (max 4000 characters)", false, false],
   [
     { kind: "Accessibility", message: "m" },

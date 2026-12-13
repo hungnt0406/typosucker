@@ -72,7 +72,8 @@ pub enum AppError {
     RateLimited { status: u16, message: String },
     Server { status: u16, message: String },
     BadAnswer,
-    Timeout,
+    /// `idle`: no data for the idle limit; otherwise the total limit was hit.
+    Timeout { idle: bool },
     Cancelled,
     TooLong,
     Keyring(String),
@@ -94,7 +95,7 @@ impl AppError {
             AppError::RateLimited { .. } => "RateLimited",
             AppError::Server { .. } => "Server",
             AppError::BadAnswer => "BadAnswer",
-            AppError::Timeout => "Timeout",
+            AppError::Timeout { .. } => "Timeout",
             AppError::Cancelled => "Cancelled",
             AppError::TooLong => "TooLong",
             AppError::Keyring(_) => "Keyring",
@@ -118,7 +119,8 @@ impl fmt::Display for AppError {
             | AppError::RateLimited { message, .. }
             | AppError::Server { message, .. } => f.write_str(message),
             AppError::BadAnswer => f.write_str("The model returned an unreadable answer"),
-            AppError::Timeout => f.write_str("No answer after 45 seconds"),
+            AppError::Timeout { idle: true } => f.write_str("No answer for 20 seconds"),
+            AppError::Timeout { idle: false } => f.write_str("No complete answer after 90 seconds"),
             AppError::Cancelled => f.write_str("Cancelled"),
             AppError::TooLong => f.write_str("Text is too long (max 4000 characters)"),
             AppError::Keyring(m) | AppError::History(m) | AppError::Hotkey(m) | AppError::Other(m) => {
@@ -237,6 +239,14 @@ mod tests {
                 "too_long": false
             })
         );
+    }
+
+    #[test]
+    fn timeout_names_the_limit_that_was_hit() {
+        let v = serde_json::to_value(AppError::Timeout { idle: true }).unwrap();
+        assert_eq!(v, json!({"kind": "Timeout", "message": "No answer for 20 seconds"}));
+        let v = serde_json::to_value(AppError::Timeout { idle: false }).unwrap();
+        assert_eq!(v, json!({"kind": "Timeout", "message": "No complete answer after 90 seconds"}));
     }
 
     #[test]

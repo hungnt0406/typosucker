@@ -22,7 +22,7 @@ export function errorMessage(err: AppError, ctx: { baseUrl: string; model: strin
     case "BadAnswer":
       return view("The model returned an unreadable answer", true);
     case "Timeout":
-      return view("No answer after 45 seconds", true);
+      return view(err.message, true);
     case "TooLong":
       return view("Text is too long (max 4000 characters)");
     case "Accessibility":
