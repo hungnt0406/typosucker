@@ -1,0 +1,119 @@
+/* Design tokens and shared pieces for the panel, Settings and History (FR-020 to FR-024). */
+:root {
+  color-scheme: light dark;
+
+  --bg: #ffffff;
+  --surface: #fafafa;
+  --surface-2: #f4f4f5;
+  --border: #e4e4e7;
+  --text: #18181b;
+  --text-2: #52525b;
+  --text-3: #a1a1aa;
+  --accent: #475569;
+  --accent-text: #ffffff;
+  --wrong: #b42318;
+  --wrong-bg: #b4231814;
+  --fix: #15803d;
+  --focus: #47556966;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --radius: 6px;
+  --font-size: 13.5px;
+  --font-size-sm: 12px;
+  --font-size-label: 11px;
+
+  font-family: system-ui, sans-serif;
+  font-size: var(--font-size);
+  line-height: 1.5;
+  background: var(--bg);
+  color: var(--text);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #18181b;
+    --surface: #1f1f23;
+    --surface-2: #27272a;
+    --border: #34343a;
+    --text: #f4f4f5;
+    --text-2: #a1a1aa;
+    --text-3: #71717a;
+    --accent: #94a3b8;
+    --accent-text: #18181b;
+    --wrong: #f87171;
+    --wrong-bg: #f8717120;
+    --fix: #4ade80;
+    --focus: #94a3b866;
+  }
+}
+
+body { background: var(--bg); color: var(--text); }
+
+/* A visible focus ring on every control, for keyboard users. */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+/* Small uppercase section label. */
+.label {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-label);
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+/* Quiet button: no fill, a border on hover. */
+.btn {
+  font: inherit;
+  font-size: var(--font-size-sm);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.btn:hover { border-color: var(--border); color: var(--text); }
+/* The one primary button of a view. */
+.btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.btn.primary:hover { border-color: var(--accent); color: var(--accent-text); opacity: 0.9; }
+
+/* Small grey tag (category, detected language). */
+.tag {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: var(--font-size-sm);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-2);
+}
+
+/* Placeholder for a section that has not arrived yet: a grey bar with a slow pulse. */
+.skeleton {
+  height: 14px;
+  margin: var(--space-2) 0;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  animation: skeleton-pulse 1.6s ease-in-out infinite;
+}
+@keyframes skeleton-pulse { 50% { opacity: 0.4; } }
+
+.spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spinner-turn 0.8s linear infinite;
+}
+@keyframes spinner-turn { to { transform: rotate(360deg); } }

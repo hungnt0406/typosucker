@@ -7,16 +7,16 @@ use std::collections::BTreeMap;
 const MAX_SUGGESTIONS: usize = 6;
 
 #[derive(Deserialize)]
-struct RawMistake {
+pub(crate) struct RawMistake {
     #[serde(default)]
-    start: i64,
+    pub(crate) start: i64,
     #[serde(default)]
-    end: i64,
-    wrong: String,
-    fix: String,
-    category: String,
+    pub(crate) end: i64,
+    pub(crate) wrong: String,
+    pub(crate) fix: String,
+    pub(crate) category: String,
     #[serde(default)]
-    explanations: BTreeMap<String, String>,
+    pub(crate) explanations: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -52,7 +52,7 @@ pub fn parse_answer(raw: &str, original: &str, _langs: &[String]) -> Result<Chec
 
 /// Keeps the model's offsets when they point at `wrong`; otherwise looks for
 /// `wrong` in the text; otherwise keeps the mistake unlocated.
-fn place(m: RawMistake, chars: &[char]) -> Mistake {
+pub(crate) fn place(m: RawMistake, chars: &[char]) -> Mistake {
     let wrong: Vec<char> = m.wrong.chars().collect();
     let claimed = usize::try_from(m.start).ok().zip(usize::try_from(m.end).ok());
     let found = match claimed {

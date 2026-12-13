@@ -204,6 +204,49 @@ describe("settings window", () => {
     expect(root.querySelector("#status")!.textContent).toBe("choose one or two languages");
   });
 
+  it("groups the fields under four labelled sections, in order", async () => {
+    const root = await mount();
+    const sections = [...root.querySelectorAll("section")];
+    expect(sections.map((s) => s.querySelector(".label")!.textContent)).toEqual([
+      "Connection",
+      "Explanations",
+      "Shortcut",
+      "History",
+    ]);
+    expect(sections[0].querySelector("#base_url, #model, #api_key")).toBeTruthy();
+    expect(sections[1].querySelector("input[name=language]")).toBeTruthy();
+    expect(sections[2].querySelector("#hotkey")).toBeTruthy();
+    expect(sections[3].querySelector("#save_history")).toBeTruthy();
+  });
+
+  it("styles Save as the one primary button and Test connection as quiet", async () => {
+    const root = await mount();
+    expect(root.querySelector("#save")!.className).toContain("primary");
+    expect(root.querySelector("#test")!.className).toContain("btn");
+    expect(root.querySelector("#test")!.className).not.toContain("primary");
+  });
+
+  it("marks #status as an error after a failed save or test, and clears it on success", async () => {
+    const root = await mount();
+    const st = root.querySelector("#status")!;
+    vi.mocked(ipc.saveSettings).mockRejectedValue({ kind: "Other", message: "nope" });
+    await click(root, "#save");
+    expect(st.classList.contains("error")).toBe(true);
+
+    vi.mocked(ipc.saveSettings).mockResolvedValue(undefined);
+    vi.mocked(ipc.getSettings).mockResolvedValue(view);
+    await click(root, "#save");
+    expect(st.classList.contains("error")).toBe(false);
+
+    vi.mocked(ipc.testConnection).mockRejectedValue({ kind: "Unreachable", message: "Cannot reach" });
+    await click(root, "#test");
+    expect(st.classList.contains("error")).toBe(true);
+
+    vi.mocked(ipc.testConnection).mockResolvedValue(undefined);
+    await click(root, "#test");
+    expect(st.classList.contains("error")).toBe(false);
+  });
+
   it("shows the note only when the notConfigured flag is in the URL", async () => {
     const flagged = await mount({}, "?notConfigured=1");
     expect(flagged.querySelector("#note")!.textContent).toBe("Set the AI endpoint to start checking.");

@@ -1,0 +1,8 @@
+# Wider timing margin in two idle-limit tests
+
+- **Decision** — In `src-tauri/tests/ai_client.rs`, `a_slow_but_steady_json_body_is_not_an_idle_timeout` and `a_slow_but_steady_error_body_is_still_mapped` now use a 100 ms gap between body chunks and a 600 ms idle limit (was 50 ms and 180 ms). Nothing else in the tests or the client changed.
+- **Context** — Both tests failed on every run on this Mac, also on a clean HEAD without any Task 6 change, so `npm test` did not exit 0. A temporary timing print showed the test server's `sleep(50 ms)` gaps arriving as 57 to 140 ms, and sometimes more than 180 ms, so the idle limit fired between two chunks. The client was correct: the idle limit is applied per chunk. A first try (single write per chunk and `TCP_NODELAY`) did not help and was reverted.
+- **Options considered** — (a) Leave the tests and report FAILED: blocks the task for a test-harness issue. (b) Widen the margin (chosen). (c) Rework the fake server to use async timers: larger change for the same result.
+- **Reasoning** — The property under test is "a body that takes longer than the idle limit in total is fine while bytes keep arriving". That still holds: about 20 chunks at 100 ms is over 2 s against a 600 ms limit, and 11 chunks at 100 ms is over 1 s for the error body. The margin between the real gap and the limit grew from 3.6x to 6x.
+- **Impact** — The two tests take about 2 s and 1 s instead of under 1 s. The suite passed 5 runs in a row. Risk: on a much slower machine a 600 ms stall could still occur; unlikely.
+- **Next steps** — None. The reviewer may confirm the tests are stable on their machine.

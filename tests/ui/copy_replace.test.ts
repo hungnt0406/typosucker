@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppError, Captured, CheckResult, HistoryEntry, SettingsView } from "../../src/types";
+import type { AppError, Captured, CheckResult, HistoryEntry, Part, SettingsView } from "../../src/types";
 
 vi.mock("../../src/ipc", () => ({
   getSettings: vi.fn(),
@@ -62,8 +62,9 @@ let emitNotice: (e: AppError) => void;
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const $ = <T extends HTMLElement = HTMLElement>(root: ParentNode, sel: string) => root.querySelector<T>(sel)!;
 
-/** The row of one version (Corrected, Casual, ...) in the result. */
+/** The row of one version (Corrected, Casual, ...) in the result. A rewrite is shown by selecting its tab first. */
 function version(root: ParentNode, label: string): HTMLElement {
+  [...root.querySelectorAll<HTMLElement>("[role=tab]")].find((t) => t.textContent === label)?.click();
   const row = [...root.querySelectorAll<HTMLElement>(".version")].find((r) => $(r, "strong").textContent === label);
   if (!row) throw new Error(`no version ${label}`);
   return row;
@@ -84,6 +85,7 @@ beforeEach(() => {
   vi.mocked(ipc.getSettings).mockResolvedValue(settings);
   vi.mocked(ipc.currentCapture).mockResolvedValue(null);
   vi.mocked(ipc.checkText).mockResolvedValue(result);
+  vi.mocked(ipc.cancelCheck).mockResolvedValue(undefined);
   vi.mocked(ipc.copyText).mockResolvedValue(undefined);
   vi.mocked(ipc.replaceText).mockResolvedValue(undefined);
   vi.mocked(ipc.onPanelOpen).mockImplementation(async (cb) => {
@@ -195,6 +197,112 @@ describe("Replace", () => {
     const root = await panelWithResult();
     emitNotice(pasteFailed);
     expect($(root, "#notice").textContent).toContain(PASTE_FAILED_TEXT);
+  });
+});
+
+describe("while the check is still running", () => {
+  async function pending() {
+    let onPart!: (p: Part) => void;
+    let finish!: (r: CheckResult) => void;
+    vi.mocked(ipc.checkText).mockImplementation((_t, cb) => {
+      onPart = cb!;
+      return new Promise((resolve) => (finish = resolve));
+    });
+    const root = document.createElement("div");
+    document.body.replaceChildren(root);
+    await initPanel(root);
+    emitOpen(captured);
+    await flush();
+    return { root, part: (p: Part) => onPart(p), finish: (r: CheckResult) => finish(r) };
+  }
+
+  /** The Copy label of a version, looked up afresh because every part re-renders. */
+  const label = (root: ParentNode, name: string) => $(version(root, name), ".copy").textContent;
+
+  describe("Copied feedback (FR-030: 2 s)", () => {
+    async function copiedCorrected() {
+      const p = await pending();
+      p.part({ kind: "corrected", value: result.corrected });
+      $(version(p.root, "Corrected"), ".copy").click();
+      await flush();
+      expect(label(p.root, "Corrected")).toBe("Copied");
+      return p;
+    }
+
+    it("survives parts that arrive during the 2 s, and ends 2 s after the click", async () => {
+      const { root, part } = await copiedCorrected();
+      await vi.advanceTimersByTimeAsync(1000);
+      part({ kind: "style", key: "casual", value: result.styles.casual });
+      expect(label(root, "Corrected")).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(900);
+      part({ kind: "style", key: "elegant", value: result.styles.elegant });
+      expect(label(root, "Corrected")).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(99);
+      expect(label(root, "Corrected")).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(label(root, "Corrected")).toBe("Copy");
+    });
+
+    it("survives the final result when the version is the same, for the rest of the 2 s", async () => {
+      const { root, finish } = await copiedCorrected();
+      await vi.advanceTimersByTimeAsync(500);
+      finish(result);
+      await flush();
+      expect(label(root, "Corrected")).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(label(root, "Corrected")).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(label(root, "Corrected")).toBe("Copy");
+    });
+
+    it("is not kept for a different text of the same version", async () => {
+      const { root, finish } = await copiedCorrected();
+      finish({ ...result, corrected: "She went to school yesterday." });
+      await flush();
+      expect(label(root, "Corrected")).toBe("Copy");
+    });
+
+    it("is not kept for a new check", async () => {
+      const { root, finish } = await copiedCorrected();
+      emitOpen(captured);
+      await flush();
+      expect(root.querySelector(".copy")).toBeNull(); // the new check starts with placeholders
+      finish(result);
+      await flush();
+      expect(label(root, "Corrected")).toBe("Copy");
+    });
+
+    it("applies to a copy that finishes after a part re-rendered the button", async () => {
+      const { root, part } = await pending();
+      let done!: () => void;
+      vi.mocked(ipc.copyText).mockImplementation(() => new Promise<void>((r) => (done = r)));
+      part({ kind: "corrected", value: result.corrected });
+      $(version(root, "Corrected"), ".copy").click();
+      part({ kind: "style", key: "casual", value: result.styles.casual });
+      done();
+      await flush();
+      expect(label(root, "Corrected")).toBe("Copied");
+    });
+  });
+
+  it("Copy on the corrected text works before the suggestions arrive", async () => {
+    const { root, part } = await pending();
+    part({ kind: "corrected", value: result.corrected });
+    $(version(root, "Corrected"), ".copy").click();
+    await flush();
+    expect(ipc.copyText).toHaveBeenCalledWith("She went to school yesterday");
+  });
+
+  it("Replace on a streamed rewrite cancels the check, then pastes", async () => {
+    const { root, part } = await pending();
+    part({ kind: "style", key: "casual", value: result.styles.casual });
+    $(version(root, "Casual"), ".replace").click();
+    await flush();
+    expect(ipc.cancelCheck).toHaveBeenCalledTimes(1);
+    expect(ipc.replaceText).toHaveBeenCalledWith("Yesterday she went to school");
+    expect(vi.mocked(ipc.cancelCheck).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(ipc.replaceText).mock.invocationCallOrder[0],
+    );
   });
 });
 
